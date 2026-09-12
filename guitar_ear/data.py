@@ -4,7 +4,7 @@ import json
 import random
 import subprocess
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +26,7 @@ class ManifestItem:
 
 def load_manifest(path: str | Path, split: str) -> list[ManifestItem]:
     items: list[ManifestItem] = []
+    allowed = {field.name for field in fields(ManifestItem)}
     with open(path, 'r', encoding='utf-8') as handle:
         for line in handle:
             if not line.strip():
@@ -33,7 +34,11 @@ def load_manifest(path: str | Path, split: str) -> list[ManifestItem]:
             row = json.loads(line)
             if row.get('split') != split:
                 continue
-            items.append(ManifestItem(**row))
+            # Manifest rows may contain experiment metadata such as SNR or
+            # pair IDs. Keep the core loader forward-compatible by ignoring
+            # fields that are not part of the training item schema.
+            item_row = {key: value for key, value in row.items() if key in allowed}
+            items.append(ManifestItem(**item_row))
     return items
 
 
