@@ -21,6 +21,7 @@ class ManifestItem:
     guitar_present: bool | None = None
     presence_intervals: list[list[float]] | None = None
     attack_times: list[float] | None = None
+    attack_supervised: bool | None = None
 
 
 def load_manifest(path: str | Path, split: str) -> list[ManifestItem]:
@@ -197,8 +198,10 @@ class GuitarEarDataset(Dataset):
             weak_guitar_present=item.guitar_present,
         )
 
+        attack_supervised = True if item.attack_supervised is None else bool(item.attack_supervised)
         return {
             'waveform': torch.from_numpy(crop.copy()),
             'presence': torch.from_numpy(presence),
             'attack': torch.from_numpy(attack),
+            'attack_supervised': torch.tensor(attack_supervised, dtype=torch.bool),
         }
