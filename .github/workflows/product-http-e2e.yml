@@ -59,36 +59,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "pkg_resources compatibility check failed" }
           "BACKEND_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Select held-out positive audio
+      - name: Verify E2E inputs
         shell: powershell
         run: |
-          $manifest = "C:\guitar-ear-data\phase2d-combined.jsonl"
-          if (-not (Test-Path $manifest)) { throw "Phase 2d manifest missing: $manifest" }
-          $script = Join-Path $env:RUNNER_TEMP "select_e2e_audio.py"
-          @'
-          import json
-          from pathlib import Path
-          manifest = Path(r"C:\guitar-ear-data\phase2d-combined.jsonl")
-          rows = [json.loads(x) for x in manifest.read_text(encoding="utf-8").splitlines() if x.strip()]
-          pair = [r for r in rows if r.get("pair_id") == "29e356e6f340" and r.get("split") == "test"]
-          positive = next(r for r in pair if r.get("guitar_present") is True)
-          p = Path(positive["audio"])
-          if not p.is_file():
-              raise SystemExit(f"Held-out audio missing: {p}")
-          print(p)
-          Path(r"C:\guitar-ear-data\e2e-audio-path.txt").write_text(str(p), encoding="utf-8")
-          '@ | Set-Content -Path $script -Encoding utf8
-          & $env:BACKEND_PYTHON $script
-          if ($LASTEXITCODE -ne 0) { throw "Could not select held-out E2E audio" }
+          foreach ($p in @(
+            "C:\guitar-ear-data\phase2d-combined.jsonl",
+            "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt",
+            "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          )) {
+            if (-not (Test-Path $p)) { throw "Missing E2E input: $p" }
+          }
 
       - name: Run merged backend and verify extension-compatible TAB response
         shell: powershell
         run: |
           $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
           $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
-          if (-not (Test-Path $env:GUITAR_EAR_CHECKPOINT)) { throw "Phase 2d checkpoint missing" }
-          if (-not (Test-Path $env:GUITAR_EAR_CALIBRATION)) { throw "Frozen calibration missing" }
-
           New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
           $stdout = Join-Path $env:RUNNER_TEMP "product-http-e2e.stdout.log"
           $stderr = Join-Path $env:RUNNER_TEMP "product-http-e2e.stderr.log"
@@ -113,63 +99,7 @@ jobs:
             }
             if (-not $ready) { throw "Merged product backend did not become healthy" }
 
-            $script = Join-Path $env:RUNNER_TEMP "product_http_e2e.py"
-            @'
-            import json
-            from pathlib import Path
-            import httpx
-
-            audio = Path(r"C:\guitar-ear-data\e2e-audio-path.txt").read_text(encoding="utf-8").strip()
-            with open(audio, "rb") as handle:
-                response = httpx.post(
-                    "http://127.0.0.1:8765/transcribe",
-                    files={"audio": (Path(audio).name, handle, "audio/wav")},
-                    data={
-                        "instrument": "guitar",
-                        "mode": "arrange",
-                        "title": "Guitar Ear HTTP E2E",
-                        "youtube_video_id": "heldout-29e356e6f340",
-                        "youtube_url": "",
-                        "start_seconds": "0",
-                        "requested_duration_seconds": "3",
-                    },
-                    timeout=180.0,
-                )
-            print("HTTP_STATUS", response.status_code)
-            response.raise_for_status()
-            payload = response.json()
-            assert payload["engine"] == "guitar-ear-v0.2d+basic-pitch-ensemble-v2-python", payload.get("engine")
-            notes = payload.get("notes") or []
-            assert notes, "Expected playable guitar notes from held-out positive sample"
-            for n in notes:
-                guitar = n.get("guitar") or {}
-                assert 1 <= int(guitar.get("string", 0)) <= 6, n
-                assert 0 <= int(guitar.get("fret", -1)) <= 20, n
-
-            lines = ["e|", "B|", "G|", "D|", "A|", "E|"]
-            for n in notes[:24]:
-                string_no = int(n["guitar"]["string"])
-                fret = str(int(n["guitar"]["fret"]))
-                token = (fret + "--")[:3]
-                for i in range(6):
-                    lines[i] += token if i == string_no - 1 else "---"
-            tab = "\n".join(lines)
-            print("TAB_PREVIEW\n" + tab)
-
-            summary = {
-                "http_status": response.status_code,
-                "engine": payload.get("engine"),
-                "note_count": len(notes),
-                "guitar_ear": (payload.get("summary") or {}).get("guitarEar"),
-                "guitar_ear_gate": (payload.get("summary") or {}).get("guitarEarGate"),
-                "tab_preview": tab,
-                "first_notes": notes[:8],
-            }
-            out = Path("results/product-http-e2e.json")
-            out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-            print("E2E_RESULT", json.dumps({k:v for k,v in summary.items() if k not in {"first_notes","tab_preview"}}, default=str))
-            '@ | Set-Content -Path $script -Encoding utf8
-            & $env:BACKEND_PYTHON $script
+            & $env:BACKEND_PYTHON "$env:GITHUB_WORKSPACE\product_http_e2e.py"
             if ($LASTEXITCODE -ne 0) { throw "Product HTTP E2E failed" }
           }
           finally {
