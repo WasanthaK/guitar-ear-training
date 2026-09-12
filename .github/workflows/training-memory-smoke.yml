@@ -1,0 +1,53 @@
+name: Guitar Ear Training Memory Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_TRAIN_MEMORY_SMOKE
+
+jobs:
+  smoke:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Inspect shared GPU headroom
+        shell: powershell
+        run: |
+          nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi memory query failed" }
+          $free = [int]($freeOutput | Select-Object -First 1)
+          if ($free -lt 1200) { throw "Less than 1200 MiB VRAM free; refusing coexistence smoke" }
+
+      - name: Run real backward-pass memory smoke
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $manifest = "C:\guitar-ear-data\guitarset.cached.jsonl"
+          if (-not (Test-Path $python)) { throw "Guitar Ear Python environment missing" }
+          if (-not (Test-Path $manifest)) { throw "Cached GuitarSet manifest missing" }
+          Push-Location guitar_ear
+          try {
+            & $python training_memory_smoke.py --manifest $manifest --batch-size 32 --steps 3
+            if ($LASTEXITCODE -ne 0) { throw "Training memory smoke failed with exit code $LASTEXITCODE" }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: GPU status after smoke
+        if: always()
+        shell: powershell
+        run: |
+          nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
