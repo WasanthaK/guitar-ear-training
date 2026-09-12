@@ -1,0 +1,145 @@
+name: Train Guitar Ear Phase 2d Hard Negatives
+
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: Total Phase 2d epochs
+        required: true
+        default: '6'
+      batch_size:
+        description: Requested batch size; automatically reduced for shared GPU use
+        required: true
+        default: '32'
+      num_workers:
+        description: DataLoader workers
+        required: true
+        default: '4'
+  push:
+    paths:
+      - RUN_TRAIN_PHASE2D
+
+concurrency:
+  group: guitar-ear-training-phase2d
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 240
+    env:
+      TRAIN_EPOCHS: ${{ github.event_name == 'push' && '6' || inputs.epochs }}
+      TRAIN_BATCH_SIZE: ${{ github.event_name == 'push' && '32' || inputs.batch_size }}
+      TRAIN_NUM_WORKERS: ${{ github.event_name == 'push' && '4' || inputs.num_workers }}
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Select safe batch size for shared GPU
+        shell: powershell
+        run: |
+          $utilOutput = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi utilization query failed" }
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi memory query failed" }
+          $util = [int]($utilOutput | Select-Object -First 1)
+          $free = [int]($freeOutput | Select-Object -First 1)
+          $requested = [int]$env:TRAIN_BATCH_SIZE
+          $selected = $requested
+          Write-Host "GPU utilization before Phase 2d: $util%"
+          Write-Host "Free VRAM before Phase 2d: $free MiB"
+          if ($free -lt 2200) {
+            throw "Free VRAM is below 2200 MiB; refusing training to protect the active GPU workload"
+          }
+          elseif ($free -lt 3500) {
+            $selected = [Math]::Min($requested, 8)
+          }
+          elseif ($free -lt 5000) {
+            $selected = [Math]::Min($requested, 16)
+          }
+          Write-Host "Selected batch size: $selected"
+          if ($selected -lt $requested) { Write-Host "Shared-GPU mode enabled." }
+          "TRAIN_BATCH_SIZE=$selected" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify Phase 2d manifest and Phase 2c checkpoint
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $manifest = "C:\guitar-ear-data\phase2d-combined.jsonl"
+          $phase2c = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2c-paired.best.pt"
+          if (-not (Test-Path $python)) { throw "Guitar Ear Python environment missing" }
+          if (-not (Test-Path $manifest)) { throw "Phase 2d manifest missing" }
+          if (-not (Test-Path $phase2c)) { throw "Phase 2c best checkpoint missing" }
+          & $python -c "import json,pathlib,collections,torch; p=pathlib.Path(r'C:\guitar-ear-data\phase2d-combined.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; baby=[r for r in rows if str(r.get('source','')).startswith('BabySlakh:')]; c=collections.Counter((r['split'],bool(r['guitar_present'])) for r in baby); print('rows',len(rows)); print('babyslakh',len(baby)); print('babyslakh_counts',dict(c)); assert len(baby)>0; assert all(c[(s,True)]==c[(s,False)] and c[(s,True)]>0 for s in ('train','val','test')); assert torch.cuda.is_available(); print('GPU',torch.cuda.get_device_name(0))"
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2d validation failed" }
+
+      - name: Prepare clean Phase 2d checkpoint paths
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\guitar-ear-data\checkpoints" | Out-Null
+          $best = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          $latest = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.latest.pt"
+          if (Test-Path $best) { Remove-Item $best -Force }
+          if (Test-Path $latest) { Remove-Item $latest -Force }
+          Write-Host "Phase 2d initializes from Phase 2c best checkpoint."
+
+      - name: Train Phase 2d hard-negative model
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $persistent = "C:\guitar-ear-data\checkpoints"
+          $best = "$persistent\guitar-ear-v0.2d-hardneg.best.pt"
+          $latest = "$persistent\guitar-ear-v0.2d-hardneg.latest.pt"
+          $phase2c = "$persistent\guitar-ear-v0.2c-paired.best.pt"
+          Write-Host "epochs=$env:TRAIN_EPOCHS batch_size=$env:TRAIN_BATCH_SIZE num_workers=$env:TRAIN_NUM_WORKERS"
+          Push-Location guitar_ear
+          try {
+            & $python train_phase2.py `
+              --manifest "C:\guitar-ear-data\phase2d-combined.jsonl" `
+              --init-checkpoint $phase2c `
+              --epochs $env:TRAIN_EPOCHS `
+              --batch-size $env:TRAIN_BATCH_SIZE `
+              --num-workers $env:TRAIN_NUM_WORKERS `
+              --prefetch-factor 2 `
+              --crop-seconds 3.0 `
+              --lr 0.00005 `
+              --training-phase "phase2d_hard_multitrack_negatives_babyslakh" `
+              --out $best `
+              --latest-out $latest
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2d training failed with exit code $LASTEXITCODE" }
+          }
+          finally { Pop-Location }
+
+      - name: Stage Phase 2d checkpoints
+        if: success()
+        shell: powershell
+        run: |
+          $persistent = "C:\guitar-ear-data\checkpoints"
+          $stage = "$env:GITHUB_WORKSPACE\checkpoints"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "$persistent\guitar-ear-v0.2d-hardneg.best.pt" "$stage\guitar-ear-v0.2d-hardneg.best.pt" -Force
+          Copy-Item "$persistent\guitar-ear-v0.2d-hardneg.latest.pt" "$stage\guitar-ear-v0.2d-hardneg.latest.pt" -Force
+
+      - name: GPU status after Phase 2d
+        if: always()
+        shell: powershell
+        run: |
+          nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
+
+      - name: Upload Phase 2d checkpoints
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2d-hardneg-run-${{ github.run_number }}
+          path: |
+            checkpoints/guitar-ear-v0.2d-hardneg.best.pt
+            checkpoints/guitar-ear-v0.2d-hardneg.latest.pt
+          if-no-files-found: error
+          retention-days: 30
