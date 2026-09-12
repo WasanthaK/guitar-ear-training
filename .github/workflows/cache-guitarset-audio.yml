@@ -1,0 +1,47 @@
+name: Cache GuitarSet Audio
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_CACHE_PREP
+
+jobs:
+  cache:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH and verify inputs
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Guitar Ear Python environment missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\guitarset.jsonl")) { throw "Original GuitarSet manifest missing" }
+          ffmpeg -version | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "FFmpeg unavailable" }
+
+      - name: Build 16 kHz mono PCM cache
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\cache_audio.py `
+            --manifest "C:\guitar-ear-data\guitarset.jsonl" `
+            --cache-dir "C:\guitar-ear-data\cache16k" `
+            --out-manifest "C:\guitar-ear-data\guitarset.cached.jsonl" `
+            --sample-rate 16000 `
+            --workers 4
+          if ($LASTEXITCODE -ne 0) { throw "Audio cache preparation failed" }
+
+      - name: Validate cache
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -c "import json,wave,pathlib; p=pathlib.Path(r'C:\guitar-ear-data\guitarset.cached.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; assert len(rows)==360, len(rows); missing=[r['audio'] for r in rows if not pathlib.Path(r['audio']).exists()]; assert not missing, missing[:3]; f=rows[0]['audio']; w=wave.open(f,'rb'); print('rows',len(rows)); print('sample_rate',w.getframerate()); print('channels',w.getnchannels()); print('sample_width',w.getsampwidth()); w.close()"
+          if ($LASTEXITCODE -ne 0) { throw "Cached manifest validation failed" }
+          Get-ChildItem "C:\guitar-ear-data\cache16k" -Filter *.wav | Measure-Object -Property Length -Sum
