@@ -1,1 +1,1 @@
-Continue optimized Guitar Ear training from the existing epoch-30 checkpoint through epoch 120 for an optimizer-step-equivalent comparison with the batch-8 baseline.
+Verify adaptive shared-GPU batch selection against the completed epoch-120 checkpoint; no additional training expected.
