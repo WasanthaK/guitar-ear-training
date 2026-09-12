@@ -1,1 +1,1 @@
-Run full-track frame and event-level held-out GuitarSet evaluation with validation-only threshold calibration.
+Run held-out GuitarSet evaluation using 25 ms clustered physical attack references.
