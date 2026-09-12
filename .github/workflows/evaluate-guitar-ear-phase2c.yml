@@ -1,0 +1,132 @@
+name: Evaluate Guitar Ear Phase 2c
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_EVAL_PHASE2C
+
+jobs:
+  evaluate:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Select evaluation device
+        shell: powershell
+        run: |
+          $device = "cpu"
+          $batch = "8"
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            $free = [int]($freeOutput | Select-Object -First 1)
+            $utilOutput = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>&1
+            $util = if ($LASTEXITCODE -eq 0) { [int]($utilOutput | Select-Object -First 1) } else { -1 }
+            Write-Host "GPU utilization: $util%"
+            Write-Host "Free VRAM: $free MiB"
+            if ($free -ge 1500) {
+              $device = "cuda"
+              $batch = if ($free -lt 3500) { "16" } else { "32" }
+            }
+          }
+          Write-Host "Evaluation device=$device batch=$batch"
+          "EVAL_DEVICE=$device" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EVAL_BATCH_SIZE=$batch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify Phase 2c artifacts
+        shell: powershell
+        run: |
+          $phase2c = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2c-paired.best.pt"
+          $phase1 = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.1-optimized.best.pt"
+          $manifest = "C:\guitar-ear-data\phase2c-mixes.jsonl"
+          $guitarset = "C:\guitar-ear-data\guitarset.cached.jsonl"
+          foreach ($p in @($phase2c,$phase1,$manifest,$guitarset)) { if (-not (Test-Path $p)) { throw "Missing required artifact: $p" } }
+
+      - name: Evaluate Phase 2c thresholded presence on unseen SNRs
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_phase2_presence.py `
+              --manifest "C:\guitar-ear-data\phase2c-mixes.jsonl" `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2c-paired.best.pt" `
+              --device $env:EVAL_DEVICE `
+              --batch-size $env:EVAL_BATCH_SIZE `
+              --segment-seconds 3.0 `
+              --out "$env:GITHUB_WORKSPACE\results\phase2c-presence-heldout.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2c presence evaluation failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Evaluate paired ranking for Phase 2c
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_phase2c_pairs.py `
+              --manifest "C:\guitar-ear-data\phase2c-mixes.jsonl" `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2c-paired.best.pt" `
+              --device $env:EVAL_DEVICE `
+              --out "$env:GITHUB_WORKSPACE\results\phase2c-paired-ranking.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2c paired ranking failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Evaluate Phase 1 baseline on the exact same pairs
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_phase2c_pairs.py `
+              --manifest "C:\guitar-ear-data\phase2c-mixes.jsonl" `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.1-optimized.best.pt" `
+              --device $env:EVAL_DEVICE `
+              --out "$env:GITHUB_WORKSPACE\results\phase1-paired-baseline.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 1 paired baseline failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Recheck physical GuitarSet attack performance
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_clustered.py `
+              --manifest "C:\guitar-ear-data\guitarset.cached.jsonl" `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2c-paired.best.pt" `
+              --device $env:EVAL_DEVICE `
+              --batch-size $env:EVAL_BATCH_SIZE `
+              --segment-seconds 3.0 `
+              --out "$env:GITHUB_WORKSPACE\results\phase2c-attack-regression.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2c attack regression evaluation failed" }
+          }
+          finally { Pop-Location }
+
+      - name: GPU status after evaluation
+        if: always()
+        shell: powershell
+        run: |
+          nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
+
+      - name: Upload Phase 2c evaluation results
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2c-evaluation-${{ github.run_number }}
+          path: results/*.json
+          if-no-files-found: error
+          retention-days: 30
