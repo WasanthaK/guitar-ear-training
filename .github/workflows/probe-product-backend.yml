@@ -21,10 +21,14 @@ jobs:
       - name: Find Python environments with Basic Pitch
         shell: powershell
         run: |
+          $ErrorActionPreference = "Continue"
           $known = @(
             "C:\Users\User\youtube-music-notes\backend\.venv\Scripts\python.exe",
             "C:\Users\User\youtube-music-notes\.venv\Scripts\python.exe",
-            "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+            "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe",
+            "C:\Python314\python.exe",
+            "C:\Python313\python.exe",
+            "C:\Users\User\AppData\Local\Programs\Python\Python312\python.exe"
           )
           $found = Get-ChildItem "C:\Users\User\youtube-music-notes" -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match '\\Scripts\\python\.exe$' } |
@@ -34,8 +38,11 @@ jobs:
           foreach ($candidate in $candidates) {
             if (-not (Test-Path $candidate)) { continue }
             Write-Host "PROBE=$candidate"
-            & $candidate -c "import basic_pitch, fastapi, pretty_midi; print('BASIC_PITCH_OK')" 2>&1
-            if ($LASTEXITCODE -eq 0) {
+            $output = & $candidate -c "import basic_pitch, fastapi, pretty_midi; print('BASIC_PITCH_OK')" 2>&1
+            $exitCode = $LASTEXITCODE
+            foreach ($line in $output) { Write-Host $line }
+            Write-Host "PROBE_EXIT=$exitCode"
+            if ($exitCode -eq 0) {
               $selected = $candidate
               break
             }
@@ -46,6 +53,7 @@ jobs:
           } else {
             Write-Host "BACKEND_PYTHON=NONE"
           }
+          exit 0
 
       - name: Test combined backend imports when environment exists
         shell: powershell
