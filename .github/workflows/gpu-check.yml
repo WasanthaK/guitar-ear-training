@@ -1,0 +1,63 @@
+name: RTX 4090 Runner Check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  gpu-check:
+    runs-on: [self-hosted, Windows, X64, rtx4090]
+    timeout-minutes: 5
+
+    steps:
+      - name: Runner identity
+        shell: powershell
+        run: |
+          Write-Host "Runner: $env:RUNNER_NAME"
+          Write-Host "OS: $env:RUNNER_OS"
+          Write-Host "Arch: $env:RUNNER_ARCH"
+          Write-Host "Computer: $env:COMPUTERNAME"
+
+      - name: NVIDIA GPU status
+        shell: powershell
+        run: |
+          nvidia-smi
+          Write-Host "--- Compact GPU metrics ---"
+          nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
+
+      - name: Python installations
+        shell: powershell
+        run: |
+          py -0p
+          python --version
+
+      - name: PyTorch CUDA check using Guitar Ear venv
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) {
+            throw "Guitar Ear venv Python not found at $python"
+          }
+          & $python -c "import torch; print('PyTorch:', torch.__version__); print('CUDA:', torch.version.cuda); print('Available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NO CUDA')"
+
+      - name: FFmpeg check
+        shell: powershell
+        run: |
+          ffmpeg -version | Select-Object -First 3
+          ffprobe -version | Select-Object -First 3
+
+      - name: GPU safety assessment
+        shell: powershell
+        run: |
+          $util = [int](nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1)
+          $free = [int](nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | Select-Object -First 1)
+          Write-Host "GPU utilization: $util%"
+          Write-Host "Free VRAM: $free MiB"
+          if ($util -gt 25 -or $free -lt 12000) {
+            Write-Host "TRAINING_READY=false"
+            Write-Host "GPU is currently busy; training would be blocked."
+          } else {
+            Write-Host "TRAINING_READY=true"
+            Write-Host "GPU has enough headroom for Guitar Ear training."
+          }
