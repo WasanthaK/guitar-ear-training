@@ -15,6 +15,9 @@ on:
         description: Audio crop length in seconds
         required: true
         default: '3.0'
+  push:
+    paths:
+      - RUN_TRAIN_SMOKE
 
 concurrency:
   group: guitar-ear-training
@@ -24,6 +27,10 @@ jobs:
   train:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 240
+    env:
+      TRAIN_EPOCHS: ${{ inputs.epochs || '3' }}
+      TRAIN_BATCH_SIZE: ${{ inputs.batch_size || '8' }}
+      TRAIN_CROP_SECONDS: ${{ inputs.crop_seconds || '3.0' }}
 
     steps:
       - name: Checkout private training repo
@@ -63,13 +70,14 @@ jobs:
         run: |
           $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
           $out = "$env:GITHUB_WORKSPACE\checkpoints\guitar-ear-v0.1.pt"
+          Write-Host "epochs=$env:TRAIN_EPOCHS batch_size=$env:TRAIN_BATCH_SIZE crop_seconds=$env:TRAIN_CROP_SECONDS"
           Push-Location guitar_ear
           try {
             & $python train.py `
               --manifest "C:\guitar-ear-data\guitarset.jsonl" `
-              --epochs "${{ inputs.epochs }}" `
-              --batch-size "${{ inputs.batch_size }}" `
-              --crop-seconds "${{ inputs.crop_seconds }}" `
+              --epochs $env:TRAIN_EPOCHS `
+              --batch-size $env:TRAIN_BATCH_SIZE `
+              --crop-seconds $env:TRAIN_CROP_SECONDS `
               --out $out
             if ($LASTEXITCODE -ne 0) { throw "Training failed with exit code $LASTEXITCODE" }
           }
