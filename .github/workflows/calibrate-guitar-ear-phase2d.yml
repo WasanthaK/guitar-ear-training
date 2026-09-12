@@ -92,37 +92,31 @@ jobs:
       - name: Freeze production calibration
         shell: powershell
         run: |
-          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
-          $code = @'
-          import json
-          from pathlib import Path
-          root = Path(r"$env:GITHUB_WORKSPACE") / "results"
-          presence = json.loads((root / "phase2d-presence-calibration.json").read_text(encoding="utf-8"))
-          attack = json.loads((root / "phase2d-attack-calibration.json").read_text(encoding="utf-8"))
-          config = {
-              "model": "guitar-ear-v0.2d-hardneg.best.pt",
-              "sample_rate": 16000,
-              "segment_seconds": 3.0,
-              "presence_frame_threshold": presence["thresholds"]["frame"],
-              "presence_segment_threshold": presence["thresholds"]["segment"],
-              "presence_clip_threshold": presence["thresholds"]["clip"],
-              "attack_threshold": attack["validation"]["event_threshold"],
-              "attack_match_tolerance_ms": 50.0,
-              "attack_min_peak_distance_ms": 50.0,
-              "selection_policy": "thresholds selected on validation only and frozen before held-out test/product use",
-              "presence_validation_f1": presence["validation"]["segment_metrics"]["f1"],
-              "presence_test_f1": presence["test"]["segment_metrics"]["f1"],
-              "attack_validation_f1": attack["validation"]["event_metrics"]["f1"],
-              "attack_test_f1": attack["test"]["event_metrics"]["f1"],
+          $root = Join-Path $env:GITHUB_WORKSPACE "results"
+          $presence = Get-Content (Join-Path $root "phase2d-presence-calibration.json") -Raw | ConvertFrom-Json
+          $attack = Get-Content (Join-Path $root "phase2d-attack-calibration.json") -Raw | ConvertFrom-Json
+          $config = [ordered]@{
+            model = "guitar-ear-v0.2d-hardneg.best.pt"
+            sample_rate = 16000
+            segment_seconds = 3.0
+            presence_frame_threshold = [double]$presence.thresholds.frame
+            presence_segment_threshold = [double]$presence.thresholds.segment
+            presence_clip_threshold = [double]$presence.thresholds.clip
+            attack_threshold = [double]$attack.validation.event_threshold
+            attack_match_tolerance_ms = 50.0
+            attack_min_peak_distance_ms = 50.0
+            selection_policy = "thresholds selected on validation only and frozen before held-out test/product use"
+            presence_validation_f1 = [double]$presence.validation.segment_metrics.f1
+            presence_test_f1 = [double]$presence.test.segment_metrics.f1
+            attack_validation_f1 = [double]$attack.validation.event_metrics.f1
+            attack_test_f1 = [double]$attack.test.event_metrics.f1
           }
-          text = json.dumps(config, indent=2)
-          (root / "guitar-ear-v0.2d-calibration.json").write_text(text, encoding="utf-8")
-          Path(r"C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json").write_text(text, encoding="utf-8")
-          print("FROZEN_CALIBRATION=" + json.dumps(config))
-          '@
-          $code = $code.Replace('$env:GITHUB_WORKSPACE', $env:GITHUB_WORKSPACE)
-          & $python -c $code
-          if ($LASTEXITCODE -ne 0) { throw "Could not freeze Phase 2d calibration" }
+          $json = $config | ConvertTo-Json -Depth 5
+          $resultPath = Join-Path $root "guitar-ear-v0.2d-calibration.json"
+          $persistentPath = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          $json | Set-Content -Path $resultPath -Encoding utf8
+          $json | Set-Content -Path $persistentPath -Encoding utf8
+          Write-Host "FROZEN_CALIBRATION=$($json -replace '\r?\n',' ')"
 
       - name: GPU status after calibration
         if: always()
