@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -48,9 +49,9 @@ def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, flo
     attack_targets_all = []
 
     for batch in loader:
-        waveform = batch['waveform'].to(device)
-        presence = batch['presence'].to(device)
-        attack = batch['attack'].to(device)
+        waveform = batch['waveform'].to(device, non_blocking=True)
+        presence = batch['presence'].to(device, non_blocking=True)
+        attack = batch['attack'].to(device, non_blocking=True)
 
         with torch.set_grad_enabled(training):
             out = model(waveform)
@@ -96,119 +97,114 @@ def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, flo
 
 def atomic_torch_save(payload: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_suffix(path.suffix + '.tmp')
-    torch.save(payload, temp_path)
-    temp_path.replace(path)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    torch.save(payload, tmp)
+    os.replace(tmp, path)
 
 
-def checkpoint_payload(
-    model: GuitarEar,
-    optimizer: torch.optim.Optimizer,
-    epoch: int,
-    best_score: float,
-    batch_size: int,
-    crop_seconds: float,
-) -> dict:
-    return {
-        'model_state': model.state_dict(),
-        'optimizer_state': optimizer.state_dict(),
-        'epoch': epoch,
-        'sample_rate': 16000,
-        'hop_seconds': model.hop_seconds,
-        'best_score': best_score,
-        'selection_metric': 'attack_f1',
-        'training_phase': 'phase1_guitarset_attack_learning',
+def make_loader(dataset, batch_size: int, shuffle: bool, num_workers: int, device: torch.device, prefetch_factor: int):
+    kwargs = {
+        'dataset': dataset,
         'batch_size': batch_size,
-        'crop_seconds': crop_seconds,
+        'shuffle': shuffle,
+        'num_workers': num_workers,
+        'pin_memory': device.type == 'cuda',
     }
+    if num_workers > 0:
+        kwargs['prefetch_factor'] = prefetch_factor
+        kwargs['persistent_workers'] = True
+    return DataLoader(**kwargs)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--manifest', required=True)
     parser.add_argument('--epochs', type=int, default=30)
-    parser.add_argument('--batch-size', type=int, default=24)
+    parser.add_argument('--batch-size', type=int, default=32)
     parser.add_argument('--lr', type=float, default=3e-4)
     parser.add_argument('--crop-seconds', type=float, default=3.0)
-    parser.add_argument('--out', default='checkpoints/guitar-ear-v0.1.best.pt')
-    parser.add_argument('--latest-out', default='checkpoints/guitar-ear-v0.1.latest.pt')
+    parser.add_argument('--num-workers', type=int, default=4)
+    parser.add_argument('--prefetch-factor', type=int, default=2)
+    parser.add_argument('--out', default='checkpoints/guitar-ear-v0.1.pt')
+    parser.add_argument('--latest-out')
     parser.add_argument('--resume')
     args = parser.parse_args()
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f'device={device}')
     print('phase=1 attack-learning; GuitarSet presence labels are positive-only')
+    print(
+        f'batch_size={args.batch_size} num_workers={args.num_workers} '
+        f'prefetch_factor={args.prefetch_factor} pin_memory={device.type == "cuda"}'
+    )
 
     train_ds = GuitarEarDataset(args.manifest, 'train', crop_seconds=args.crop_seconds, training=True)
     val_ds = GuitarEarDataset(args.manifest, 'val', crop_seconds=args.crop_seconds, training=False)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=0)
-    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=0)
+    train_loader = make_loader(train_ds, args.batch_size, True, args.num_workers, device, args.prefetch_factor)
+    val_loader = make_loader(val_ds, args.batch_size, False, args.num_workers, device, args.prefetch_factor)
 
     model = GuitarEar().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
-    best_path = Path(args.out)
-    latest_path = Path(args.latest_out)
-    best_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path = Path(args.out)
+    latest_path = Path(args.latest_out) if args.latest_out else out_path.with_name(out_path.stem + '.latest.pt')
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     latest_path.parent.mkdir(parents=True, exist_ok=True)
 
     best = -1.0
     start_epoch = 1
-
-    if args.resume:
-        resume_path = Path(args.resume)
-        if resume_path.exists():
-            checkpoint = torch.load(resume_path, map_location=device)
-            model.load_state_dict(checkpoint['model_state'])
-            if 'optimizer_state' in checkpoint:
-                optimizer.load_state_dict(checkpoint['optimizer_state'])
-            completed_epoch = int(checkpoint.get('epoch', 0))
-            best = float(checkpoint.get('best_score', -1.0))
-            start_epoch = completed_epoch + 1
-            print(
-                f'resumed {resume_path} completed_epoch={completed_epoch} '
-                f'next_epoch={start_epoch} best_attack_f1={best:.4f}'
-            )
-        else:
-            print(f'no resume checkpoint found at {resume_path}; starting fresh')
+    resume_path = Path(args.resume) if args.resume else latest_path
+    if resume_path.exists():
+        checkpoint = torch.load(resume_path, map_location=device)
+        model.load_state_dict(checkpoint['model_state'])
+        if 'optimizer_state' in checkpoint:
+            optimizer.load_state_dict(checkpoint['optimizer_state'])
+        best = float(checkpoint.get('best_score', -1.0))
+        completed_epoch = int(checkpoint.get('epoch', 0))
+        start_epoch = completed_epoch + 1
+        print(f'resumed_from={resume_path} completed_epoch={completed_epoch} best_attack_f1={best:.4f}')
 
     if start_epoch > args.epochs:
-        print(f'training already complete through epoch {start_epoch - 1}; target={args.epochs}')
+        print(f'nothing_to_do: checkpoint already completed epoch {start_epoch - 1} of {args.epochs}')
         return
 
     for epoch in range(start_epoch, args.epochs + 1):
         train_stats = run_epoch(model, train_loader, optimizer, device, training=True)
         val_stats = run_epoch(model, val_loader, optimizer, device, training=False)
 
-        # Phase 1 is attack-learning on GuitarSet. Presence is positive-only and
-        # therefore too easy to use for checkpoint selection. Keep it as a
-        # diagnostic metric, but select the checkpoint using attack F1 only.
         score = val_stats['attack_f1']
-        print(json.dumps({'epoch': epoch, 'train': train_stats, 'val': val_stats, 'score': score}))
+        print(json.dumps({'epoch': epoch, 'train': train_stats, 'val': val_stats, 'score': score}), flush=True)
 
         if score > best:
             best = score
-            best_payload = checkpoint_payload(
-                model=model,
-                optimizer=optimizer,
-                epoch=epoch,
-                best_score=best,
-                batch_size=args.batch_size,
-                crop_seconds=args.crop_seconds,
+            atomic_torch_save(
+                {
+                    'model_state': model.state_dict(),
+                    'sample_rate': 16000,
+                    'hop_seconds': model.hop_seconds,
+                    'best_score': best,
+                    'epoch': epoch,
+                    'selection_metric': 'attack_f1',
+                    'training_phase': 'phase1_guitarset_attack_learning',
+                },
+                out_path,
             )
-            atomic_torch_save(best_payload, best_path)
-            print(f'saved best {best_path} attack_f1={best:.4f}')
+            print(f'saved_best {out_path} epoch={epoch} attack_f1={best:.4f}', flush=True)
 
-        latest_payload = checkpoint_payload(
-            model=model,
-            optimizer=optimizer,
-            epoch=epoch,
-            best_score=best,
-            batch_size=args.batch_size,
-            crop_seconds=args.crop_seconds,
+        atomic_torch_save(
+            {
+                'model_state': model.state_dict(),
+                'optimizer_state': optimizer.state_dict(),
+                'sample_rate': 16000,
+                'hop_seconds': model.hop_seconds,
+                'best_score': best,
+                'epoch': epoch,
+                'selection_metric': 'attack_f1',
+                'training_phase': 'phase1_guitarset_attack_learning',
+            },
+            latest_path,
         )
-        atomic_torch_save(latest_payload, latest_path)
-        print(f'saved resume {latest_path} epoch={epoch}')
+        print(f'saved_resume {latest_path} completed_epoch={epoch}', flush=True)
 
 
 if __name__ == '__main__':
