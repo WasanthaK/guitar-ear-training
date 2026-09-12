@@ -1,0 +1,44 @@
+name: Prepare Guitar Ear Phase 2b Manifest
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_PREPARE_PHASE2B
+
+jobs:
+  prepare:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Verify existing datasets
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Guitar Ear Python environment missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\guitarset.cached.jsonl")) { throw "Cached GuitarSet manifest missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\NSynth\nsynth-valid\examples.json")) { throw "NSynth valid missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\NSynth\nsynth-test\examples.json")) { throw "NSynth test missing" }
+
+      - name: Build Phase 2b manifest with same-domain guitar positives
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\prepare_phase2b_manifest.py `
+            --nsynth-root "C:\guitar-ear-data\NSynth" `
+            --guitarset-manifest "C:\guitar-ear-data\guitarset.cached.jsonl" `
+            --out "C:\guitar-ear-data\phase2b-guitarset-nsynth.jsonl" `
+            --per-valid-instrument 24 `
+            --per-test-instrument 0
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2b manifest build failed" }
+
+      - name: Validate Phase 2b manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -c "import json,pathlib,collections; p=pathlib.Path(r'C:\guitar-ear-data\phase2b-guitarset-nsynth.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; c=collections.Counter((r['split'],bool(r.get('guitar_present'))) for r in rows); print('rows',len(rows)); print('counts',dict(c)); assert all(pathlib.Path(r['audio']).exists() for r in rows); assert all(c[(s,True)]>0 and c[(s,False)]>0 for s in ('train','val','test')); nsynth_g=[r for r in rows if r.get('source')=='NSynth:guitar']; assert nsynth_g and all(r.get('attack_supervised') is False for r in nsynth_g); print('nsynth_guitar_rows',len(nsynth_g))"
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2b manifest validation failed" }
