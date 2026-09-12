@@ -1,0 +1,140 @@
+name: Calibrate Guitar Ear Phase 2d
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_CALIBRATE_PHASE2D
+
+jobs:
+  calibrate:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Select evaluation device
+        shell: powershell
+        run: |
+          $device = "cpu"
+          $batch = "8"
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            $free = [int]($freeOutput | Select-Object -First 1)
+            $utilOutput = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>&1
+            $util = if ($LASTEXITCODE -eq 0) { [int]($utilOutput | Select-Object -First 1) } else { -1 }
+            Write-Host "GPU utilization: $util%"
+            Write-Host "Free VRAM: $free MiB"
+            if ($free -ge 1500) {
+              $device = "cuda"
+              $batch = if ($free -lt 3500) { "16" } else { "32" }
+            }
+          }
+          Write-Host "Calibration device=$device batch=$batch"
+          "EVAL_DEVICE=$device" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EVAL_BATCH_SIZE=$batch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify Phase 2d calibration inputs
+        shell: powershell
+        run: |
+          $required = @(
+            "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt",
+            "C:\guitar-ear-data\phase2d-combined.jsonl",
+            "C:\guitar-ear-data\guitarset.cached.jsonl"
+          )
+          foreach ($p in $required) { if (-not (Test-Path $p)) { throw "Missing required artifact: $p" } }
+
+      - name: Calibrate presence threshold on Phase 2d validation only
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_phase2_presence.py `
+              --manifest "C:\guitar-ear-data\phase2d-combined.jsonl" `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt" `
+              --device $env:EVAL_DEVICE `
+              --batch-size $env:EVAL_BATCH_SIZE `
+              --segment-seconds 3.0 `
+              --out "$env:GITHUB_WORKSPACE\results\phase2d-presence-calibration.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2d presence calibration failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Calibrate physical attack threshold on GuitarSet validation only
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_clustered.py `
+              --manifest "C:\guitar-ear-data\guitarset.cached.jsonl" `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt" `
+              --device $env:EVAL_DEVICE `
+              --batch-size $env:EVAL_BATCH_SIZE `
+              --segment-seconds 3.0 `
+              --event-tolerance-ms 50 `
+              --min-peak-distance-ms 50 `
+              --out "$env:GITHUB_WORKSPACE\results\phase2d-attack-calibration.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2d attack calibration failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Freeze production calibration
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $code = @'
+          import json
+          from pathlib import Path
+          root = Path(r"$env:GITHUB_WORKSPACE") / "results"
+          presence = json.loads((root / "phase2d-presence-calibration.json").read_text(encoding="utf-8"))
+          attack = json.loads((root / "phase2d-attack-calibration.json").read_text(encoding="utf-8"))
+          config = {
+              "model": "guitar-ear-v0.2d-hardneg.best.pt",
+              "sample_rate": 16000,
+              "segment_seconds": 3.0,
+              "presence_frame_threshold": presence["thresholds"]["frame"],
+              "presence_segment_threshold": presence["thresholds"]["segment"],
+              "presence_clip_threshold": presence["thresholds"]["clip"],
+              "attack_threshold": attack["validation"]["event_threshold"],
+              "attack_match_tolerance_ms": 50.0,
+              "attack_min_peak_distance_ms": 50.0,
+              "selection_policy": "thresholds selected on validation only and frozen before held-out test/product use",
+              "presence_validation_f1": presence["validation"]["segment_metrics"]["f1"],
+              "presence_test_f1": presence["test"]["segment_metrics"]["f1"],
+              "attack_validation_f1": attack["validation"]["event_metrics"]["f1"],
+              "attack_test_f1": attack["test"]["event_metrics"]["f1"],
+          }
+          text = json.dumps(config, indent=2)
+          (root / "guitar-ear-v0.2d-calibration.json").write_text(text, encoding="utf-8")
+          Path(r"C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json").write_text(text, encoding="utf-8")
+          print("FROZEN_CALIBRATION=" + json.dumps(config))
+          '@
+          $code = $code.Replace('$env:GITHUB_WORKSPACE', $env:GITHUB_WORKSPACE)
+          & $python -c $code
+          if ($LASTEXITCODE -ne 0) { throw "Could not freeze Phase 2d calibration" }
+
+      - name: GPU status after calibration
+        if: always()
+        shell: powershell
+        run: |
+          nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
+
+      - name: Upload Phase 2d calibration results
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2d-calibration-${{ github.run_number }}
+          path: results/*.json
+          if-no-files-found: error
+          retention-days: 30
