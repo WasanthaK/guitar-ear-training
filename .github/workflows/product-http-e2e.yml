@@ -81,113 +81,102 @@ jobs:
           & $env:BACKEND_PYTHON $script
           if ($LASTEXITCODE -ne 0) { throw "Could not select held-out E2E audio" }
 
-      - name: Start merged product backend
+      - name: Run merged backend and verify extension-compatible TAB response
         shell: powershell
         run: |
           $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
           $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
           if (-not (Test-Path $env:GUITAR_EAR_CHECKPOINT)) { throw "Phase 2d checkpoint missing" }
           if (-not (Test-Path $env:GUITAR_EAR_CALIBRATION)) { throw "Frozen calibration missing" }
+
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
           $stdout = Join-Path $env:RUNNER_TEMP "product-http-e2e.stdout.log"
           $stderr = Join-Path $env:RUNNER_TEMP "product-http-e2e.stderr.log"
-          $server = Start-Process -FilePath $env:BACKEND_PYTHON `
-            -ArgumentList @("-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", "8765") `
-            -WorkingDirectory "$env:GITHUB_WORKSPACE\product\backend" `
-            -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
-          $server.Id | Set-Content (Join-Path $env:RUNNER_TEMP "product-http-e2e.pid")
-          $ready = $false
-          for ($i = 0; $i -lt 40; $i++) {
-            Start-Sleep -Milliseconds 500
-            try {
-              $health = Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -TimeoutSec 3
-              if ($health.ok -eq $true -and $health.guitar_ear.available -eq $true) {
-                $ready = $true
-                $health | ConvertTo-Json -Depth 8 | Write-Host
-                break
-              }
-            } catch {}
+          $server = $null
+          try {
+            $server = Start-Process -FilePath $env:BACKEND_PYTHON `
+              -ArgumentList @("-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", "8765") `
+              -WorkingDirectory "$env:GITHUB_WORKSPACE\product\backend" `
+              -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -TimeoutSec 3
+                if ($health.ok -eq $true -and $health.guitar_ear.available -eq $true) {
+                  $ready = $true
+                  $health | ConvertTo-Json -Depth 8 | Write-Host
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) { throw "Merged product backend did not become healthy" }
+
+            $script = Join-Path $env:RUNNER_TEMP "product_http_e2e.py"
+            @'
+            import json
+            from pathlib import Path
+            import httpx
+
+            audio = Path(r"C:\guitar-ear-data\e2e-audio-path.txt").read_text(encoding="utf-8").strip()
+            with open(audio, "rb") as handle:
+                response = httpx.post(
+                    "http://127.0.0.1:8765/transcribe",
+                    files={"audio": (Path(audio).name, handle, "audio/wav")},
+                    data={
+                        "instrument": "guitar",
+                        "mode": "arrange",
+                        "title": "Guitar Ear HTTP E2E",
+                        "youtube_video_id": "heldout-29e356e6f340",
+                        "youtube_url": "",
+                        "start_seconds": "0",
+                        "requested_duration_seconds": "3",
+                    },
+                    timeout=180.0,
+                )
+            print("HTTP_STATUS", response.status_code)
+            response.raise_for_status()
+            payload = response.json()
+            assert payload["engine"] == "guitar-ear-v0.2d+basic-pitch-ensemble-v2-python", payload.get("engine")
+            notes = payload.get("notes") or []
+            assert notes, "Expected playable guitar notes from held-out positive sample"
+            for n in notes:
+                guitar = n.get("guitar") or {}
+                assert 1 <= int(guitar.get("string", 0)) <= 6, n
+                assert 0 <= int(guitar.get("fret", -1)) <= 20, n
+
+            lines = ["e|", "B|", "G|", "D|", "A|", "E|"]
+            for n in notes[:24]:
+                string_no = int(n["guitar"]["string"])
+                fret = str(int(n["guitar"]["fret"]))
+                token = (fret + "--")[:3]
+                for i in range(6):
+                    lines[i] += token if i == string_no - 1 else "---"
+            tab = "\n".join(lines)
+            print("TAB_PREVIEW\n" + tab)
+
+            summary = {
+                "http_status": response.status_code,
+                "engine": payload.get("engine"),
+                "note_count": len(notes),
+                "guitar_ear": (payload.get("summary") or {}).get("guitarEar"),
+                "guitar_ear_gate": (payload.get("summary") or {}).get("guitarEarGate"),
+                "tab_preview": tab,
+                "first_notes": notes[:8],
+            }
+            out = Path("results/product-http-e2e.json")
+            out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            print("E2E_RESULT", json.dumps({k:v for k,v in summary.items() if k not in {"first_notes","tab_preview"}}, default=str))
+            '@ | Set-Content -Path $script -Encoding utf8
+            & $env:BACKEND_PYTHON $script
+            if ($LASTEXITCODE -ne 0) { throw "Product HTTP E2E failed" }
           }
-          if (-not $ready) {
-            if (Test-Path $stderr) { Get-Content $stderr -Tail 100 }
-            throw "Merged product backend did not become healthy"
-          }
-
-      - name: POST extension-compatible request and verify TAB payload
-        shell: powershell
-        run: |
-          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
-          $script = Join-Path $env:RUNNER_TEMP "product_http_e2e.py"
-          @'
-          import json
-          from pathlib import Path
-          import httpx
-
-          audio = Path(r"C:\guitar-ear-data\e2e-audio-path.txt").read_text(encoding="utf-8").strip()
-          with open(audio, "rb") as handle:
-              response = httpx.post(
-                  "http://127.0.0.1:8765/transcribe",
-                  files={"audio": (Path(audio).name, handle, "audio/wav")},
-                  data={
-                      "instrument": "guitar",
-                      "mode": "arrange",
-                      "title": "Guitar Ear HTTP E2E",
-                      "youtube_video_id": "heldout-29e356e6f340",
-                      "youtube_url": "",
-                      "start_seconds": "0",
-                      "requested_duration_seconds": "3",
-                  },
-                  timeout=180.0,
-              )
-          print("HTTP_STATUS", response.status_code)
-          response.raise_for_status()
-          payload = response.json()
-          assert payload["engine"] == "guitar-ear-v0.2d+basic-pitch-ensemble-v2-python", payload.get("engine")
-          notes = payload.get("notes") or []
-          assert notes, "Expected playable guitar notes from held-out positive sample"
-          for n in notes:
-              guitar = n.get("guitar") or {}
-              assert 1 <= int(guitar.get("string", 0)) <= 6, n
-              assert 0 <= int(guitar.get("fret", -1)) <= 20, n
-
-          # Prove the response can feed the current six-string TAB renderer.
-          lines = ["e|", "B|", "G|", "D|", "A|", "E|"]
-          for n in notes[:24]:
-              string_no = int(n["guitar"]["string"])
-              fret = str(int(n["guitar"]["fret"]))
-              token = (fret + "--")[:3]
-              for i in range(6):
-                  lines[i] += token if i == string_no - 1 else "---"
-          tab = "\n".join(lines)
-          print("TAB_PREVIEW\n" + tab)
-
-          summary = {
-              "http_status": response.status_code,
-              "engine": payload.get("engine"),
-              "note_count": len(notes),
-              "guitar_ear": (payload.get("summary") or {}).get("guitarEar"),
-              "guitar_ear_gate": (payload.get("summary") or {}).get("guitarEarGate"),
-              "tab_preview": tab,
-              "first_notes": notes[:8],
-          }
-          out = Path("results/product-http-e2e.json")
-          out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-          print("E2E_RESULT", json.dumps({k:v for k,v in summary.items() if k not in {"first_notes","tab_preview"}}, default=str))
-          '@ | Set-Content -Path $script -Encoding utf8
-          & $env:BACKEND_PYTHON $script
-          if ($LASTEXITCODE -ne 0) { throw "Product HTTP E2E failed" }
-
-      - name: Stop backend
-        if: always()
-        shell: powershell
-        run: |
-          $pidFile = Join-Path $env:RUNNER_TEMP "product-http-e2e.pid"
-          if (Test-Path $pidFile) {
-            $serverPid = [int](Get-Content $pidFile -Raw)
-            Stop-Process -Id $serverPid -Force -ErrorAction SilentlyContinue
-          }
-          foreach ($log in @("product-http-e2e.stdout.log", "product-http-e2e.stderr.log")) {
-            $path = Join-Path $env:RUNNER_TEMP $log
-            if (Test-Path $path) { Get-Content $path -Tail 100 }
+          finally {
+            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+            foreach ($log in @($stdout, $stderr)) {
+              if (Test-Path $log) { Get-Content $log -Tail 100 }
+            }
           }
 
       - name: Upload E2E result
