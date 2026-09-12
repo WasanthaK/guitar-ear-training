@@ -17,7 +17,7 @@ on:
         default: '3.0'
   push:
     paths:
-      - RUN_TRAIN_SMOKE
+      - RUN_TRAIN_FULL
 
 concurrency:
   group: guitar-ear-training
@@ -28,9 +28,9 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 240
     env:
-      TRAIN_EPOCHS: ${{ inputs.epochs || '3' }}
-      TRAIN_BATCH_SIZE: ${{ inputs.batch_size || '8' }}
-      TRAIN_CROP_SECONDS: ${{ inputs.crop_seconds || '3.0' }}
+      TRAIN_EPOCHS: ${{ github.event_name == 'push' && '30' || inputs.epochs }}
+      TRAIN_BATCH_SIZE: ${{ github.event_name == 'push' && '8' || inputs.batch_size }}
+      TRAIN_CROP_SECONDS: ${{ github.event_name == 'push' && '3.0' || inputs.crop_seconds }}
 
     steps:
       - name: Checkout private training repo
@@ -65,11 +65,24 @@ jobs:
           & $python -c "import torch,numpy,jams; assert torch.cuda.is_available(); print('GPU',torch.cuda.get_device_name(0)); print('PyTorch',torch.__version__); print('CUDA',torch.version.cuda)"
           if ($LASTEXITCODE -ne 0) { throw "Python/CUDA validation failed" }
 
+      - name: Prepare persistent checkpoint paths
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\guitar-ear-data\checkpoints" | Out-Null
+          $latest = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.1.latest.pt"
+          if (Test-Path $latest) {
+            Write-Host "Resume checkpoint found: $latest"
+          } else {
+            Write-Host "No resume checkpoint yet; this run will start fresh."
+          }
+
       - name: Train Guitar Ear
         shell: powershell
         run: |
           $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
-          $out = "$env:GITHUB_WORKSPACE\checkpoints\guitar-ear-v0.1.pt"
+          $persistent = "C:\guitar-ear-data\checkpoints"
+          $best = "$persistent\guitar-ear-v0.1.best.pt"
+          $latest = "$persistent\guitar-ear-v0.1.latest.pt"
           Write-Host "epochs=$env:TRAIN_EPOCHS batch_size=$env:TRAIN_BATCH_SIZE crop_seconds=$env:TRAIN_CROP_SECONDS"
           Push-Location guitar_ear
           try {
@@ -78,12 +91,25 @@ jobs:
               --epochs $env:TRAIN_EPOCHS `
               --batch-size $env:TRAIN_BATCH_SIZE `
               --crop-seconds $env:TRAIN_CROP_SECONDS `
-              --out $out
+              --out $best `
+              --latest-out $latest `
+              --resume $latest
             if ($LASTEXITCODE -ne 0) { throw "Training failed with exit code $LASTEXITCODE" }
           }
           finally {
             Pop-Location
           }
+
+      - name: Stage checkpoints for artifact upload
+        if: success()
+        shell: powershell
+        run: |
+          $persistent = "C:\guitar-ear-data\checkpoints"
+          $stage = "$env:GITHUB_WORKSPACE\checkpoints"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "$persistent\guitar-ear-v0.1.best.pt" "$stage\guitar-ear-v0.1.best.pt" -Force
+          Copy-Item "$persistent\guitar-ear-v0.1.latest.pt" "$stage\guitar-ear-v0.1.latest.pt" -Force
+          Get-ChildItem $stage | Select-Object Name,Length,LastWriteTime
 
       - name: GPU status after training
         if: always()
@@ -91,11 +117,13 @@ jobs:
         run: |
           nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
 
-      - name: Upload checkpoint
+      - name: Upload checkpoints
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: guitar-ear-v0.1-run-${{ github.run_number }}
-          path: checkpoints/guitar-ear-v0.1.pt
+          path: |
+            checkpoints/guitar-ear-v0.1.best.pt
+            checkpoints/guitar-ear-v0.1.latest.pt
           if-no-files-found: error
           retention-days: 30
