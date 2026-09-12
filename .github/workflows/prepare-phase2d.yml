@@ -1,0 +1,76 @@
+name: Prepare Guitar Ear Phase 2d BabySlakh
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_PREPARE_PHASE2D
+
+concurrency:
+  group: guitar-ear-prepare-phase2d
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Validate Phase 2d scripts and dependencies
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Guitar Ear Python environment missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\phase2c-mixes.jsonl")) { throw "Phase 2c manifest missing" }
+          & $python -m py_compile guitar_ear\download_babyslakh.py guitar_ear\prepare_phase2d_babyslakh.py
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2d Python syntax check failed" }
+          & $python -c "import numpy; print('numpy', numpy.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw "NumPy dependency check failed" }
+
+      - name: Download BabySlakh 16 kHz dataset
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\download_babyslakh.py --dest "C:\guitar-ear-data\BabySlakh"
+          if ($LASTEXITCODE -ne 0) { throw "BabySlakh download/extraction failed" }
+
+      - name: Build Phase 2d paired hard-negative manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\prepare_phase2d_babyslakh.py `
+            --babyslakh-root "C:\guitar-ear-data\BabySlakh" `
+            --phase2c-manifest "C:\guitar-ear-data\phase2c-mixes.jsonl" `
+            --out-dir "C:\guitar-ear-data\phase2d-babyslakh" `
+            --out-manifest "C:\guitar-ear-data\phase2d-combined.jsonl" `
+            --windows-per-track 12
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2d manifest generation failed" }
+
+      - name: Validate Phase 2d dataset
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -c "import json,pathlib,collections; p=pathlib.Path(r'C:\guitar-ear-data\phase2d-combined.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; baby=[r for r in rows if str(r.get('source','')).startswith('BabySlakh:')]; c=collections.Counter((r['split'],bool(r['guitar_present'])) for r in baby); print('combined_rows',len(rows)); print('babyslakh_rows',len(baby)); print('babyslakh_counts',dict(c)); print('sources',dict(collections.Counter(r.get('source') for r in rows))); assert len(baby)>0; assert all(c[(s,True)]==c[(s,False)] and c[(s,True)]>0 for s in ('train','val','test')); assert not any('screen' in str(r.get('audio','')).lower() for r in rows)"
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2d validation failed" }
+
+      - name: Show persistent dataset size
+        if: always()
+        shell: powershell
+        run: |
+          if (Test-Path "C:\guitar-ear-data\BabySlakh") {
+            $bytes = (Get-ChildItem "C:\guitar-ear-data\BabySlakh" -Recurse -File | Measure-Object Length -Sum).Sum
+            Write-Host ("BabySlakh extracted size: {0:N2} GiB" -f ($bytes / 1GB))
+          }
+          if (Test-Path "C:\guitar-ear-data\phase2d-babyslakh") {
+            $bytes2 = (Get-ChildItem "C:\guitar-ear-data\phase2d-babyslakh" -Recurse -File | Measure-Object Length -Sum).Sum
+            Write-Host ("Phase 2d generated clip size: {0:N2} GiB" -f ($bytes2 / 1GB))
+          }
