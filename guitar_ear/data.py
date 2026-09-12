@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import random
 import subprocess
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +37,7 @@ def load_manifest(path: str | Path, split: str) -> list[ManifestItem]:
 
 
 def decode_audio_ffmpeg(path: str | Path, sample_rate: int = 16000) -> np.ndarray:
+    """Compatibility decoder for inference/non-cached audio."""
     cmd = [
         'ffmpeg', '-v', 'error', '-i', str(path),
         '-f', 'f32le', '-acodec', 'pcm_f32le',
@@ -49,6 +51,47 @@ def decode_audio_ffmpeg(path: str | Path, sample_rate: int = 16000) -> np.ndarra
     if peak > 1.0:
         audio = audio / peak
     return audio
+
+
+def read_cached_pcm16_crop(
+    path: str | Path,
+    sample_rate: int,
+    crop_samples: int,
+    training: bool,
+) -> tuple[np.ndarray, int] | None:
+    """Read only the required crop from a cached 16 kHz mono PCM16 WAV.
+
+    Returns None if the WAV is not in the expected cache format, allowing the
+    caller to fall back to FFmpeg for compatibility.
+    """
+    try:
+        with wave.open(str(path), 'rb') as handle:
+            if (
+                handle.getnchannels() != 1
+                or handle.getsampwidth() != 2
+                or handle.getframerate() != sample_rate
+                or handle.getcomptype() != 'NONE'
+            ):
+                return None
+
+            n_frames = handle.getnframes()
+            if n_frames <= crop_samples:
+                start = 0
+                raw = handle.readframes(n_frames)
+            else:
+                max_start = n_frames - crop_samples
+                start = random.randint(0, max_start) if training else max_start // 2
+                handle.setpos(start)
+                raw = handle.readframes(crop_samples)
+
+        audio = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768.0
+        if audio.size < crop_samples:
+            audio = np.pad(audio, (0, crop_samples - audio.size))
+        elif audio.size > crop_samples:
+            audio = audio[:crop_samples]
+        return audio.astype(np.float32, copy=False), start
+    except (wave.Error, EOFError, OSError):
+        return None
 
 
 def frame_labels(
@@ -112,6 +155,22 @@ class GuitarEarDataset(Dataset):
             start = max_start // 2
         return audio[start:start + self.crop_samples], start
 
+    def _load_crop(self, path: str | Path) -> tuple[np.ndarray, int]:
+        cached = read_cached_pcm16_crop(
+            path,
+            sample_rate=self.sample_rate,
+            crop_samples=self.crop_samples,
+            training=self.training,
+        )
+        if cached is not None:
+            return cached
+
+        # Compatibility path for uncached source audio. This is intentionally
+        # slower and should not be used for normal training once the cache has
+        # been prepared.
+        audio = decode_audio_ffmpeg(path, self.sample_rate)
+        return self._crop(audio)
+
     def _augment(self, audio: np.ndarray) -> np.ndarray:
         if not self.training:
             return audio
@@ -124,8 +183,7 @@ class GuitarEarDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         item = self.items[index]
-        audio = decode_audio_ffmpeg(item.audio, self.sample_rate)
-        crop, start_sample = self._crop(audio)
+        crop, start_sample = self._load_crop(item.audio)
         crop = self._augment(crop)
 
         start_seconds = start_sample / self.sample_rate
