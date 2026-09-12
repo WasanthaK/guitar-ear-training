@@ -7,9 +7,13 @@ import urllib.request
 from pathlib import Path
 
 
+# Magenta's published NSynth download integrations use these HTTP endpoints.
+# The legacy download.magenta.tensorflow.org HTTPS endpoint currently presents
+# a hostname-mismatched certificate on the Windows runner, so do not disable
+# certificate verification; use the official HTTP transport instead.
 ARCHIVES = {
-    'valid': 'https://download.magenta.tensorflow.org/datasets/nsynth/nsynth-valid.jsonwav.tar.gz',
-    'test': 'https://download.magenta.tensorflow.org/datasets/nsynth/nsynth-test.jsonwav.tar.gz',
+    'valid': 'http://download.magenta.tensorflow.org/datasets/nsynth/nsynth-valid.jsonwav.tar.gz',
+    'test': 'http://download.magenta.tensorflow.org/datasets/nsynth/nsynth-test.jsonwav.tar.gz',
 }
 
 
