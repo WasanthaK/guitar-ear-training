@@ -1,0 +1,56 @@
+name: Install Python 3.11 For Product Backend
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_INSTALL_PY311
+
+jobs:
+  install:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 60
+    steps:
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check or install Python 3.11
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          py -3.11 --version *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Python 3.11 already installed."
+            py -3.11 --version
+            exit 0
+          }
+
+          $winget = Get-Command winget -ErrorAction SilentlyContinue
+          if (-not $winget) { throw "winget is unavailable; cannot install Python 3.11 automatically" }
+          winget --version
+          & winget install --id Python.Python.3.11 -e --silent --scope user --accept-package-agreements --accept-source-agreements --disable-interactivity
+          $installExit = $LASTEXITCODE
+          if ($installExit -ne 0) { throw "winget Python 3.11 install failed with exit code $installExit" }
+
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          $candidate = Get-ChildItem "$env:LOCALAPPDATA\Programs\Python" -Directory -Filter "Python311*" -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "python.exe" } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if ($candidate) {
+            & $candidate --version
+            if ($LASTEXITCODE -ne 0) { throw "Installed Python 3.11 executable did not start" }
+          } else {
+            py -3.11 --version
+            if ($LASTEXITCODE -ne 0) { throw "Python 3.11 install completed but runtime was not found" }
+          }
+
+      - name: Report Python runtimes
+        shell: powershell
+        run: |
+          py -0p
