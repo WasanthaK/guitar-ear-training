@@ -1,0 +1,1 @@
+Evaluate the best clean Phase 2b checkpoint on instrument-disjoint validation/test data, report source-level guitar recall, and rerun the GuitarSet physical-attack regression benchmark.
