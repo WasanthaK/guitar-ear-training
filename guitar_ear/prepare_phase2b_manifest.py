@@ -13,9 +13,8 @@ MANIFEST_KEYS = {
 }
 
 
-def instrument_bucket(name: str, buckets: int = 5) -> int:
-    digest = hashlib.sha1(name.encode('utf-8')).digest()
-    return int.from_bytes(digest[:4], 'big') % buckets
+def stable_key(value: str) -> str:
+    return hashlib.sha1(value.encode('utf-8')).hexdigest()
 
 
 def evenly_select(rows: list[dict], limit: int) -> list[dict]:
@@ -28,92 +27,128 @@ def evenly_select(rows: list[dict], limit: int) -> list[dict]:
     return [rows[i] for i in indices]
 
 
-def load_examples(root: Path, split: str) -> tuple[Path, dict]:
-    matches = list(root.rglob(f'nsynth-{split}/examples.json'))
+def load_archive(root: Path, archive_split: str) -> tuple[Path, dict]:
+    matches = list(root.rglob(f'nsynth-{archive_split}/examples.json'))
     if len(matches) != 1:
-        raise RuntimeError(f'expected one nsynth-{split}/examples.json, found {len(matches)}')
+        raise RuntimeError(f'expected one nsynth-{archive_split}/examples.json, found {len(matches)}')
     examples_path = matches[0]
-    payload = json.loads(examples_path.read_text(encoding='utf-8'))
-    return examples_path.parent, payload
+    return examples_path.parent, json.loads(examples_path.read_text(encoding='utf-8'))
 
 
-def instrument_set(examples: dict) -> set[str]:
-    return {
-        str(meta.get('instrument_str', '')).strip()
-        for meta in examples.values()
-        if str(meta.get('instrument_str', '')).strip()
-    }
+def combined_nsynth_examples(root: Path) -> dict[str, dict]:
+    """Merge NSynth valid+test rows while retaining the actual audio path.
 
-
-def nsynth_rows(
-    root: Path,
-    split: str,
-    per_instrument: int,
-    excluded_instruments: set[str] | None = None,
-) -> tuple[list[dict], set[str], Counter[str], Counter[str]]:
-    base, examples = load_examples(root, split)
-    grouped: dict[str, list[dict]] = defaultdict(list)
-    excluded_instruments = excluded_instruments or set()
-    excluded_rows: Counter[str] = Counter()
-    excluded_instrument_families: Counter[str] = Counter()
-
-    for note_str, metadata in examples.items():
-        family = str(metadata.get('instrument_family_str', '')).strip().lower()
-        instrument = str(metadata.get('instrument_str', '')).strip()
-        if not family or not instrument:
-            continue
-        if instrument in excluded_instruments:
-            excluded_rows[family] += 1
-            continue
-        row = dict(metadata)
-        row['note_str'] = note_str
-        grouped[instrument].append(row)
-
-    output: list[dict] = []
-    selected_instruments: set[str] = set()
-    for instrument, notes in sorted(grouped.items()):
-        family_for_instrument = str(notes[0]['instrument_family_str']).strip().lower()
-        selected_instruments.add(instrument)
-        excluded_instrument_families[family_for_instrument] += 0
-
-        if split == 'valid':
-            product_split = 'val' if instrument_bucket(instrument) == 0 else 'train'
-        elif split == 'test':
-            product_split = 'test'
-        else:
-            raise ValueError(split)
-
-        for note in evenly_select(notes, per_instrument):
-            wav = base / 'audio' / f"{note['note_str']}.wav"
+    The public archives reuse the same instrument identities across valid/test,
+    so archive membership cannot be used as our product split. Duplicate note
+    ids, if any, are kept once.
+    """
+    combined: dict[str, dict] = {}
+    for archive_split in ('valid', 'test'):
+        base, examples = load_archive(root, archive_split)
+        for note_str, metadata in examples.items():
+            family = str(metadata.get('instrument_family_str', '')).strip().lower()
+            instrument = str(metadata.get('instrument_str', '')).strip()
+            if not family or not instrument:
+                continue
+            wav = base / 'audio' / f'{note_str}.wav'
             if not wav.exists():
                 raise FileNotFoundError(wav)
+            if note_str not in combined:
+                row = dict(metadata)
+                row['note_str'] = note_str
+                row['_audio'] = str(wav.resolve())
+                row['_archive'] = archive_split
+                combined[note_str] = row
+    return combined
+
+
+def split_instruments(examples: dict[str, dict]) -> dict[str, str]:
+    """Create deterministic instrument-disjoint splits, stratified by family.
+
+    Families with >=3 instruments get at least one validation and one test
+    instrument. With exactly two instruments, one is train and one is test.
+    A single-instrument family stays in train. Guitar has seven instruments in
+    the available NSynth subset, so guitar is guaranteed to span all 3 splits.
+    """
+    family_to_instruments: dict[str, set[str]] = defaultdict(set)
+    for meta in examples.values():
+        family = str(meta['instrument_family_str']).strip().lower()
+        instrument = str(meta['instrument_str']).strip()
+        family_to_instruments[family].add(instrument)
+
+    assignment: dict[str, str] = {}
+    for family, instruments_set in sorted(family_to_instruments.items()):
+        instruments = sorted(instruments_set, key=stable_key)
+        n = len(instruments)
+        if n == 1:
+            train_n, val_n, test_n = 1, 0, 0
+        elif n == 2:
+            train_n, val_n, test_n = 1, 0, 1
+        else:
+            test_n = max(1, round(n * 0.15))
+            val_n = max(1, round(n * 0.15))
+            if test_n + val_n >= n:
+                test_n = 1
+                val_n = 1
+            train_n = n - val_n - test_n
+
+        train_ids = instruments[:train_n]
+        val_ids = instruments[train_n:train_n + val_n]
+        test_ids = instruments[train_n + val_n:]
+        for instrument in train_ids:
+            assignment[instrument] = 'train'
+        for instrument in val_ids:
+            assignment[instrument] = 'val'
+        for instrument in test_ids:
+            assignment[instrument] = 'test'
+
+        print(
+            f'family_split {family}: instruments={n} train={len(train_ids)} '
+            f'val={len(val_ids)} test={len(test_ids)}',
+            flush=True,
+        )
+    return assignment
+
+
+def build_nsynth_rows(
+    examples: dict[str, dict],
+    assignment: dict[str, str],
+    per_train_instrument: int,
+    per_val_instrument: int,
+    per_test_instrument: int,
+) -> tuple[list[dict], dict[str, set[str]]]:
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for row in examples.values():
+        grouped[str(row['instrument_str']).strip()].append(row)
+
+    output: list[dict] = []
+    split_instrument_sets: dict[str, set[str]] = {'train': set(), 'val': set(), 'test': set()}
+    limits = {
+        'train': per_train_instrument,
+        'val': per_val_instrument,
+        'test': per_test_instrument,
+    }
+
+    for instrument, notes in sorted(grouped.items()):
+        product_split = assignment[instrument]
+        split_instrument_sets[product_split].add(instrument)
+        for note in evenly_select(notes, limits[product_split]):
             family = str(note['instrument_family_str']).strip().lower()
             is_guitar = family == 'guitar'
             output.append({
-                'audio': str(wav.resolve()),
+                'audio': note['_audio'],
                 'split': product_split,
                 'source': f'NSynth:{family}',
                 'license': 'CC-BY-4.0',
                 'guitar_present': is_guitar,
                 'presence_intervals': None,
                 'attack_times': [],
-                # NSynth tells us whether guitar is present, but not guitar attack times.
-                # Non-guitar clips legitimately have zero guitar attacks; NSynth guitar
-                # clips must therefore be excluded from attack-loss supervision.
+                # NSynth provides guitar/non-guitar identity but not guitar
+                # attack timestamps. Guitar positives therefore supervise only
+                # presence; non-guitar clips validly supervise zero guitar attacks.
                 'attack_supervised': not is_guitar,
             })
-
-    # Count excluded instruments by family (one count per instrument, not note).
-    _base, raw_examples = load_examples(root, split)
-    seen_excluded: set[str] = set()
-    for metadata in raw_examples.values():
-        instrument = str(metadata.get('instrument_str', '')).strip()
-        family = str(metadata.get('instrument_family_str', '')).strip().lower()
-        if instrument in excluded_instruments and instrument not in seen_excluded:
-            excluded_instrument_families[family] += 1
-            seen_excluded.add(instrument)
-
-    return output, selected_instruments, excluded_rows, excluded_instrument_families
+    return output, split_instrument_sets
 
 
 def read_guitarset(path: Path) -> list[dict]:
@@ -134,53 +169,30 @@ def main() -> None:
     parser.add_argument('--nsynth-root', required=True)
     parser.add_argument('--guitarset-manifest', required=True)
     parser.add_argument('--out', required=True)
-    parser.add_argument('--per-valid-instrument', type=int, default=24)
-    parser.add_argument('--per-test-instrument', type=int, default=0, help='0 keeps all NSynth test examples')
+    parser.add_argument('--per-train-instrument', type=int, default=48)
+    parser.add_argument('--per-val-instrument', type=int, default=48)
+    parser.add_argument('--per-test-instrument', type=int, default=0, help='0 keeps all examples for held-out instruments')
     args = parser.parse_args()
 
     root = Path(args.nsynth_root)
     guitarset_rows = read_guitarset(Path(args.guitarset_manifest))
-
-    # The published NSynth valid/test archives are not instrument-disjoint.
-    # Build the test instrument set first, then exclude every overlapping
-    # instrument from the valid archive before constructing train/validation.
-    # This preserves the entire official test archive as a genuinely held-out
-    # same-domain challenge with zero instrument identity leakage.
-    _test_base, test_examples = load_examples(root, 'test')
-    test_instruments_all = instrument_set(test_examples)
-
-    nsynth_valid, valid_instruments, excluded_rows, excluded_instrument_families = nsynth_rows(
-        root,
-        'valid',
-        args.per_valid_instrument,
-        excluded_instruments=test_instruments_all,
-    )
-    nsynth_test, test_instruments, _ignored_rows, _ignored_instruments = nsynth_rows(
-        root,
-        'test',
+    examples = combined_nsynth_examples(root)
+    assignment = split_instruments(examples)
+    nsynth_rows, split_instruments_map = build_nsynth_rows(
+        examples,
+        assignment,
+        args.per_train_instrument,
+        args.per_val_instrument,
         args.per_test_instrument,
     )
 
-    overlap = valid_instruments & test_instruments
-    if overlap:
-        raise RuntimeError(f'Instrument leakage remains after exclusion: {sorted(overlap)[:10]}')
+    train_ids = split_instruments_map['train']
+    val_ids = split_instruments_map['val']
+    test_ids = split_instruments_map['test']
+    if train_ids & val_ids or train_ids & test_ids or val_ids & test_ids:
+        raise RuntimeError('NSynth instrument identity leakage across product splits')
 
-    train_instruments = {
-        str(Path(row['audio']).stem).split('-', 1)[0]
-        for row in []
-    }
-    del train_instruments  # split-disjointness is checked directly below from source metadata
-
-    # Reconstruct valid train/val instrument sets using the same hash rule and
-    # only instruments that survived the test-overlap exclusion.
-    valid_train_instruments = {x for x in valid_instruments if instrument_bucket(x) != 0}
-    valid_val_instruments = {x for x in valid_instruments if instrument_bucket(x) == 0}
-    if valid_train_instruments & valid_val_instruments:
-        raise RuntimeError('NSynth train/validation instrument overlap')
-    if valid_train_instruments & test_instruments or valid_val_instruments & test_instruments:
-        raise RuntimeError('NSynth train/validation/test instrument leakage')
-
-    combined = guitarset_rows + nsynth_valid + nsynth_test
+    combined = guitarset_rows + nsynth_rows
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(out.suffix + '.tmp')
@@ -193,35 +205,30 @@ def main() -> None:
     class_counts = Counter((row['split'], bool(row.get('guitar_present'))) for row in combined)
     source_counts = Counter((row['split'], row['source'], bool(row.get('guitar_present'))) for row in combined)
     unsupervised_attack = Counter(row['split'] for row in combined if row.get('attack_supervised') is False)
+    archive_counts = Counter(str(row['_archive']) for row in examples.values())
 
     print(f'guitarset_rows={len(guitarset_rows)}', flush=True)
-    print(f'nsynth_valid_rows_after_test_exclusion={len(nsynth_valid)}', flush=True)
-    print(f'nsynth_test_rows={len(nsynth_test)}', flush=True)
+    print(f'nsynth_unique_examples={len(examples)} archive_first_seen={json.dumps(dict(sorted(archive_counts.items())))}', flush=True)
+    print(f'nsynth_selected_rows={len(nsynth_rows)}', flush=True)
     print(f'combined_rows={len(combined)}', flush=True)
     print('split_counts=' + json.dumps(dict(sorted(split_counts.items()))), flush=True)
     print('class_counts=' + json.dumps({f'{k[0]}:{"guitar" if k[1] else "non_guitar"}': v for k, v in sorted(class_counts.items())}), flush=True)
     print('attack_unsupervised_counts=' + json.dumps(dict(sorted(unsupervised_attack.items()))), flush=True)
     print('source_counts=' + json.dumps({f'{k[0]}:{k[1]}:{"guitar" if k[2] else "non_guitar"}': v for k, v in sorted(source_counts.items())}), flush=True)
-    print('excluded_valid_rows_due_to_test_instrument_overlap=' + json.dumps(dict(sorted(excluded_rows.items()))), flush=True)
-    print('excluded_valid_instruments_due_to_test_overlap=' + json.dumps(dict(sorted(excluded_instrument_families.items()))), flush=True)
     print(
-        f'nsynth_train_instruments={len(valid_train_instruments)} '
-        f'nsynth_val_instruments={len(valid_val_instruments)} '
-        f'nsynth_test_instruments={len(test_instruments)} overlap=0',
+        f'nsynth_instruments train={len(train_ids)} val={len(val_ids)} test={len(test_ids)} overlap=0',
         flush=True,
     )
 
-    train_nsynth_guitar = sum(1 for row in nsynth_valid if row['split'] == 'train' and row['guitar_present'])
-    val_nsynth_guitar = sum(1 for row in nsynth_valid if row['split'] == 'val' and row['guitar_present'])
-    test_nsynth_guitar = sum(1 for row in nsynth_test if row['guitar_present'])
-    print(
-        f'nsynth_guitar_rows train={train_nsynth_guitar} val={val_nsynth_guitar} test={test_nsynth_guitar}',
-        flush=True,
-    )
-    if train_nsynth_guitar == 0:
-        raise RuntimeError('No leakage-safe NSynth guitar positives remain for training')
-    if test_nsynth_guitar == 0:
-        raise RuntimeError('No NSynth guitar positives remain in held-out test')
+    for split in ('train', 'val', 'test'):
+        guitar_rows = sum(1 for row in nsynth_rows if row['split'] == split and row['guitar_present'])
+        nonguitar_rows = sum(1 for row in nsynth_rows if row['split'] == split and not row['guitar_present'])
+        print(f'nsynth_{split}_rows guitar={guitar_rows} non_guitar={nonguitar_rows}', flush=True)
+        if split in ('train', 'val', 'test') and guitar_rows == 0:
+            raise RuntimeError(f'No NSynth guitar positives in {split} split')
+        if nonguitar_rows == 0:
+            raise RuntimeError(f'No NSynth non-guitar negatives in {split} split')
+
     print(f'wrote={out}', flush=True)
 
 
