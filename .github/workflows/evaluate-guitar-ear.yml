@@ -65,13 +65,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
           Push-Location guitar_ear
           try {
-            & $python evaluate.py `
+            & $python evaluate_clustered.py `
               --manifest "C:\guitar-ear-data\guitarset.cached.jsonl" `
               --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.1-optimized.best.pt" `
               --device $env:EVAL_DEVICE `
               --batch-size $env:EVAL_BATCH_SIZE `
               --segment-seconds 3.0 `
-              --out "$env:GITHUB_WORKSPACE\results\guitar-ear-heldout-test.json"
+              --out "$env:GITHUB_WORKSPACE\results\guitar-ear-heldout-clustered.json"
             if ($LASTEXITCODE -ne 0) { throw "Held-out evaluation failed with exit code $LASTEXITCODE" }
           }
           finally {
@@ -88,7 +88,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: guitar-ear-heldout-test-${{ github.run_number }}
-          path: results/guitar-ear-heldout-test.json
+          name: guitar-ear-heldout-clustered-${{ github.run_number }}
+          path: results/guitar-ear-heldout-clustered.json
           if-no-files-found: error
           retention-days: 30
