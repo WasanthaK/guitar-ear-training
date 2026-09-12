@@ -1,0 +1,68 @@
+name: CUDA Smoke Test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  cuda-smoke:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 5
+
+    steps:
+      - name: Check free VRAM
+        shell: powershell
+        run: |
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi memory query failed" }
+          $free = [int]($freeOutput | Select-Object -First 1)
+          Write-Host "Free VRAM before test: $free MiB"
+          if ($free -lt 1500) { throw "Not enough free VRAM for safe smoke test" }
+
+      - name: Run small PyTorch CUDA compute test
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Guitar Ear venv Python not found" }
+          $code = @'
+import time
+import torch
+
+assert torch.cuda.is_available(), "CUDA unavailable"
+device = torch.device("cuda:0")
+torch.cuda.empty_cache()
+
+# Deliberately small: roughly tens of MB, safe even while Ollama retains VRAM.
+n = 2048
+a = torch.randn((n, n), device=device, dtype=torch.float16)
+b = torch.randn((n, n), device=device, dtype=torch.float16)
+
+# Warm-up
+for _ in range(5):
+    c = a @ b
+torch.cuda.synchronize()
+
+start = time.perf_counter()
+for _ in range(50):
+    c = a @ b
+torch.cuda.synchronize()
+elapsed = time.perf_counter() - start
+
+peak_mb = torch.cuda.max_memory_allocated() / (1024**2)
+checksum = float(c[0, 0].item())
+print(f"GPU={torch.cuda.get_device_name(0)}")
+print(f"CUDA={torch.version.cuda}")
+print(f"PyTorch={torch.__version__}")
+print(f"elapsed_seconds={elapsed:.4f}")
+print(f"peak_allocated_MiB={peak_mb:.1f}")
+print(f"checksum={checksum:.6f}")
+print("CUDA_SMOKE_OK=true")
+'@
+          & $python -c $code
+          if ($LASTEXITCODE -ne 0) { throw "CUDA smoke test failed" }
+
+      - name: GPU status after test
+        shell: powershell
+        run: |
+          nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
