@@ -1,8 +1,6 @@
 name: CUDA Smoke Test
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -12,7 +10,7 @@ jobs:
 
     steps:
       - name: Checkout training repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Check free VRAM
         shell: powershell
