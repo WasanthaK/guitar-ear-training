@@ -1,8 +1,6 @@
 name: Prepare GuitarSet
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
