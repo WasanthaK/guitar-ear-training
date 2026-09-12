@@ -1,8 +1,6 @@
 name: RTX 4090 Runner Check
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
