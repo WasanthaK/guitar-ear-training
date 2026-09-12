@@ -1,1 +1,1 @@
-Rebuild Phase 2b manifest after excluding every NSynth valid instrument that appears in the full held-out NSynth test archive. Preserve attack-supervision masking for NSynth guitar positives.
+Rebuild Phase 2b using a deterministic family-stratified instrument-identity split across the combined NSynth valid+test archives. Keep every instrument in exactly one product split and preserve presence-only supervision for NSynth guitar positives.
