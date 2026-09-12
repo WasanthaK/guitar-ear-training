@@ -44,6 +44,7 @@ jobs:
       - name: FFmpeg check
         shell: powershell
         run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
           ffmpeg -version | Select-Object -First 3
           ffprobe -version | Select-Object -First 3
 
