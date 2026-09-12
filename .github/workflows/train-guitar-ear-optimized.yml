@@ -75,7 +75,7 @@ jobs:
         run: |
           $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
           if (-not (Test-Path "C:\guitar-ear-data\guitarset.cached.jsonl")) { throw "Cached GuitarSet manifest missing" }
-          & $python -c "import json,pathlib,torch,wave; p=pathlib.Path(r'C:\guitar-ear-data\guitarset.cached.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; assert len(rows)==360, len(rows); assert all(pathlib.Path(r['audio']).exists() for r in rows); w=wave.open(rows[0]['audio'],'rb'); assert (w.getframerate(),w.getnchannels(),w.getsampwidth())==(16000,1,2); w.close(); assert torch.cuda.is_available(); print('rows',len(rows)); print('GPU',torch.cuda.get_device_name(0)); print('PyTorch',torch.__version__); print('CUDA',torch.version.cuda)"
+          & $python -c "import json,pathlib,torch,wave; src=pathlib.Path(r'C:\guitar-ear-data\guitarset.jsonl'); p=pathlib.Path(r'C:\guitar-ear-data\guitarset.cached.jsonl'); source_rows=[json.loads(x) for x in src.read_text(encoding='utf-8').splitlines() if x.strip()]; rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; assert len(rows)==len(source_rows),(len(rows),len(source_rows)); assert all(pathlib.Path(r['audio']).exists() for r in rows); w=wave.open(rows[0]['audio'],'rb'); assert (w.getframerate(),w.getnchannels(),w.getsampwidth())==(16000,1,2); w.close(); assert torch.cuda.is_available(); print('rows',len(rows)); print('GPU',torch.cuda.get_device_name(0)); print('PyTorch',torch.__version__); print('CUDA',torch.version.cuda)"
           if ($LASTEXITCODE -ne 0) { throw "Optimized dataset/CUDA validation failed" }
 
       - name: Prepare optimized checkpoint paths
