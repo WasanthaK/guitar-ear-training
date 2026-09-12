@@ -6,7 +6,7 @@ on:
       epochs:
         description: Training epochs
         required: true
-        default: '30'
+        default: '120'
       batch_size:
         description: Batch size
         required: true
@@ -28,7 +28,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 240
     env:
-      TRAIN_EPOCHS: ${{ github.event_name == 'push' && '30' || inputs.epochs }}
+      TRAIN_EPOCHS: ${{ github.event_name == 'push' && '120' || inputs.epochs }}
       TRAIN_BATCH_SIZE: ${{ github.event_name == 'push' && '32' || inputs.batch_size }}
       TRAIN_NUM_WORKERS: ${{ github.event_name == 'push' && '4' || inputs.num_workers }}
 
