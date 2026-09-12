@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from data import GuitarEarDataset
 from model import GuitarEar
-from train import focal_bce_with_logits, metrics
+from train import metrics
 
 
 def atomic_torch_save(payload: dict, path: Path) -> None:
@@ -50,6 +50,32 @@ def make_loader(dataset, batch_size: int, training: bool, num_workers: int, devi
     return DataLoader(**kwargs)
 
 
+def masked_attack_focal_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    supervised_rows: torch.Tensor,
+    alpha: float = 0.75,
+    gamma: float = 2.0,
+) -> torch.Tensor:
+    """Focal attack loss only where attack labels are trustworthy.
+
+    GuitarSet positives and non-guitar negatives are attack-supervised. NSynth
+    guitar positives have presence labels but no attack annotations, so they
+    must not be interpreted as attack-negative examples.
+    """
+    supervised_rows = supervised_rows.to(dtype=torch.bool, device=logits.device)
+    if not bool(supervised_rows.any()):
+        return logits.sum() * 0.0
+
+    selected_logits = logits[supervised_rows]
+    selected_targets = targets[supervised_rows]
+    bce = F.binary_cross_entropy_with_logits(selected_logits, selected_targets, reduction='none')
+    probs = torch.sigmoid(selected_logits)
+    pt = selected_targets * probs + (1.0 - selected_targets) * (1.0 - probs)
+    alpha_t = selected_targets * alpha + (1.0 - selected_targets) * (1.0 - alpha)
+    return (alpha_t * (1.0 - pt).pow(gamma) * bce).mean()
+
+
 def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, float]:
     model.train(training)
     total_loss = 0.0
@@ -58,11 +84,14 @@ def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, flo
     presence_targets_all = []
     attack_logits_all = []
     attack_targets_all = []
+    supervised_attack_rows = 0
+    total_rows = 0
 
     for batch in loader:
         waveform = batch['waveform'].to(device, non_blocking=True)
         presence = batch['presence'].to(device, non_blocking=True)
         attack = batch['attack'].to(device, non_blocking=True)
+        attack_supervised = batch['attack_supervised'].to(device, non_blocking=True).bool()
 
         with torch.set_grad_enabled(training):
             out = model(waveform)
@@ -73,7 +102,7 @@ def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, flo
             a_target = attack[:, :min_frames]
 
             presence_loss = F.binary_cross_entropy_with_logits(p_logits, p_target)
-            attack_loss = focal_bce_with_logits(a_logits, a_target)
+            attack_loss = masked_attack_focal_loss(a_logits, a_target, attack_supervised)
             loss = presence_loss + 2.0 * attack_loss
 
             if training:
@@ -84,13 +113,20 @@ def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, flo
 
         total_loss += float(loss.detach().cpu())
         batches += 1
+        total_rows += int(attack_supervised.numel())
+        supervised_attack_rows += int(attack_supervised.sum().item())
         presence_logits_all.append(p_logits.detach().cpu())
         presence_targets_all.append(p_target.detach().cpu())
-        attack_logits_all.append(a_logits.detach().cpu())
-        attack_targets_all.append(a_target.detach().cpu())
+        if bool(attack_supervised.any()):
+            mask_cpu = attack_supervised.detach().cpu()
+            attack_logits_all.append(a_logits.detach().cpu()[mask_cpu])
+            attack_targets_all.append(a_target.detach().cpu()[mask_cpu])
 
     p = metrics(torch.cat(presence_logits_all), torch.cat(presence_targets_all))
-    a = metrics(torch.cat(attack_logits_all), torch.cat(attack_targets_all))
+    if attack_logits_all:
+        a = metrics(torch.cat(attack_logits_all), torch.cat(attack_targets_all))
+    else:
+        a = {'precision': 0.0, 'recall': 0.0, 'f1': 0.0}
     return {
         'loss': total_loss / max(batches, 1),
         'presence_f1': p['f1'],
@@ -99,6 +135,7 @@ def run_epoch(model, loader, optimizer, device, training: bool) -> dict[str, flo
         'attack_f1': a['f1'],
         'attack_precision': a['precision'],
         'attack_recall': a['recall'],
+        'attack_supervised_fraction': supervised_attack_rows / max(total_rows, 1),
     }
 
 
@@ -115,11 +152,12 @@ def main() -> None:
     parser.add_argument('--out', required=True)
     parser.add_argument('--latest-out', required=True)
     parser.add_argument('--resume')
+    parser.add_argument('--training-phase', default='phase2_guitarset_nsynth_presence')
     args = parser.parse_args()
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f'device={device}', flush=True)
-    print('phase=2 presence-learning; balanced GuitarSet positive + NSynth non-guitar negative sampling', flush=True)
+    print(f'phase={args.training_phase}; balanced guitar-positive + non-guitar-negative sampling', flush=True)
     print(
         f'batch_size={args.batch_size} num_workers={args.num_workers} '
         f'prefetch_factor={args.prefetch_factor} pin_memory={device.type == "cuda"}',
@@ -130,12 +168,14 @@ def main() -> None:
     val_ds = GuitarEarDataset(args.manifest, 'val', crop_seconds=args.crop_seconds, training=False)
     print(
         f'train_rows={len(train_ds)} train_positive={sum(x.guitar_present is True for x in train_ds.items)} '
-        f'train_negative={sum(x.guitar_present is False for x in train_ds.items)}',
+        f'train_negative={sum(x.guitar_present is False for x in train_ds.items)} '
+        f'train_attack_unsupervised={sum(x.attack_supervised is False for x in train_ds.items)}',
         flush=True,
     )
     print(
         f'val_rows={len(val_ds)} val_positive={sum(x.guitar_present is True for x in val_ds.items)} '
-        f'val_negative={sum(x.guitar_present is False for x in val_ds.items)}',
+        f'val_negative={sum(x.guitar_present is False for x in val_ds.items)} '
+        f'val_attack_unsupervised={sum(x.attack_supervised is False for x in val_ds.items)}',
         flush=True,
     )
 
@@ -178,7 +218,7 @@ def main() -> None:
         train_stats = run_epoch(model, train_loader, optimizer, device, training=True)
         val_stats = run_epoch(model, val_loader, optimizer, device, training=False)
 
-        # Presence is the new Phase-2 objective while attack performance remains
+        # Presence is the new objective while supervised attack performance remains
         # part of model selection so fine-tuning cannot silently destroy Phase 1.
         score = 0.65 * val_stats['presence_f1'] + 0.35 * val_stats['attack_f1']
         payload = {'epoch': epoch, 'train': train_stats, 'val': val_stats, 'score': score}
@@ -190,8 +230,8 @@ def main() -> None:
             'hop_seconds': model.hop_seconds,
             'best_score': max(best, score),
             'epoch': epoch,
-            'selection_metric': '0.65*presence_f1 + 0.35*attack_f1',
-            'training_phase': 'phase2_guitarset_nsynth_presence',
+            'selection_metric': '0.65*presence_f1 + 0.35*supervised_attack_f1',
+            'training_phase': args.training_phase,
             'validation_presence_f1': val_stats['presence_f1'],
             'validation_attack_f1': val_stats['attack_f1'],
         }
