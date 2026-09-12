@@ -8,7 +8,7 @@ on:
         required: true
         default: '120'
       batch_size:
-        description: Batch size
+        description: Requested batch size; automatically reduced if GPU VRAM is busy
         required: true
         default: '32'
       num_workers:
@@ -56,19 +56,42 @@ jobs:
             --workers 4
           if ($LASTEXITCODE -ne 0) { throw "Audio cache preparation failed" }
 
-      - name: GPU safety gate
+      - name: Select safe batch size for shared GPU
         shell: powershell
         run: |
           $utilOutput = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>&1
           if ($LASTEXITCODE -ne 0) { throw "nvidia-smi utilization query failed" }
           $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
           if ($LASTEXITCODE -ne 0) { throw "nvidia-smi memory query failed" }
+
           $util = [int]($utilOutput | Select-Object -First 1)
           $free = [int]($freeOutput | Select-Object -First 1)
+          $requested = [int]$env:TRAIN_BATCH_SIZE
+          $selected = $requested
+
           Write-Host "GPU utilization before training: $util%"
           Write-Host "Free VRAM before training: $free MiB"
-          if ($util -gt 25) { throw "GPU utilization is above 25%; refusing to train" }
-          if ($free -lt 12000) { throw "Free VRAM is below 12000 MiB; refusing to train" }
+          Write-Host "Requested batch size: $requested"
+
+          # Measured on this RTX 4090: batch 32 peaked at about 1.65 GiB
+          # allocated / 2.43 GiB reserved during a real forward/backward pass.
+          # Keep additional headroom when another workload such as Ollama owns
+          # most of VRAM. GPU utilization itself is not a blocker.
+          if ($free -lt 2200) {
+            throw "Free VRAM is below 2200 MiB; refusing training to avoid disturbing the active GPU workload"
+          }
+          elseif ($free -lt 3500) {
+            $selected = [Math]::Min($requested, 8)
+          }
+          elseif ($free -lt 5000) {
+            $selected = [Math]::Min($requested, 16)
+          }
+
+          Write-Host "Selected batch size: $selected"
+          if ($selected -lt $requested) {
+            Write-Host "Shared-GPU mode enabled: batch size reduced because another workload is using VRAM."
+          }
+          "TRAIN_BATCH_SIZE=$selected" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Verify optimized dataset and CUDA
         shell: powershell
