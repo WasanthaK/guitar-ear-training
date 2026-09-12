@@ -1,1 +1,1 @@
-Download NSynth valid/test, exclude guitar-family examples, and build the Phase 2 GuitarSet + NSynth presence manifest.
+Retry NSynth valid/test preparation using Magenta's published HTTP download endpoint.
