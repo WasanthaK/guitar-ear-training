@@ -44,6 +44,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
           & $python -m pip install -r product\backend\requirements.txt
           if ($LASTEXITCODE -ne 0) { throw "Backend requirements install failed" }
+          & $python -m pip install "setuptools<81"
+          if ($LASTEXITCODE -ne 0) { throw "Compatible setuptools install failed" }
+          & $python -c "import pkg_resources; print('pkg_resources OK')"
+          if ($LASTEXITCODE -ne 0) { throw "pkg_resources compatibility check failed" }
           "BACKEND_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Import full FastAPI backend with Guitar Ear
