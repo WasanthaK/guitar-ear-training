@@ -55,8 +55,12 @@ jobs:
       - name: GPU safety assessment
         shell: powershell
         run: |
-          $util = [int](nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1)
-          $free = [int](nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | Select-Object -First 1)
+          $utilOutput = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi utilization query failed with exit code $LASTEXITCODE" }
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi memory query failed with exit code $LASTEXITCODE" }
+          $util = [int]($utilOutput | Select-Object -First 1)
+          $free = [int]($freeOutput | Select-Object -First 1)
           Write-Host "GPU utilization: $util%"
           Write-Host "Free VRAM: $free MiB"
           if ($util -gt 25 -or $free -lt 12000) {
