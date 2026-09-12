@@ -1,0 +1,42 @@
+name: Find Local Guitar Ear Benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_FIND_BENCHMARKS
+
+jobs:
+  find:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Locate reserved benchmark captures
+        shell: powershell
+        run: |
+          $root = "C:\Users\User\youtube-music-notes"
+          if (-not (Test-Path $root)) { throw "Project root missing: $root" }
+          $ids = @("75hjfkb6QkY", "FFdQVbCbW7g")
+          $exts = @("*.wav","*.mp3","*.m4a","*.webm","*.ogg","*.flac","*.aac")
+          foreach ($id in $ids) {
+            Write-Host "=== benchmark_id=$id ==="
+            $named = Get-ChildItem $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*$id*" }
+            if ($named) {
+              foreach ($f in $named) { Write-Host ("FOUND_BY_ID|{0}|{1}" -f $id,$f.FullName) }
+            } else {
+              Write-Host "NO_FILENAME_MATCH|$id"
+            }
+          }
+          Write-Host "=== likely benchmark audio under research/guitar_ear ==="
+          $groot = Join-Path $root "research\guitar_ear"
+          if (Test-Path $groot) {
+            foreach ($pattern in $exts) {
+              Get-ChildItem $groot -Recurse -File -Filter $pattern -ErrorAction SilentlyContinue | ForEach-Object {
+                Write-Host ("AUDIO|{0}" -f $_.FullName)
+              }
+            }
+          }
