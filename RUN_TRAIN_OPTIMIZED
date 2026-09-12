@@ -1,0 +1,1 @@
+Queue optimized 30-epoch Guitar Ear training with cached 16 kHz PCM audio, batch size 32, and four DataLoader workers.
