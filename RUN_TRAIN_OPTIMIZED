@@ -1,1 +1,1 @@
-Retry optimized 30-epoch Guitar Ear training after fixing cached manifest validation. Batch size 32, four DataLoader workers, cached 16 kHz PCM audio.
+Continue optimized Guitar Ear training from the existing epoch-30 checkpoint through epoch 120 for an optimizer-step-equivalent comparison with the batch-8 baseline.
