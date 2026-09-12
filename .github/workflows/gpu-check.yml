@@ -7,7 +7,7 @@ on:
 
 jobs:
   gpu-check:
-    runs-on: [self-hosted, Windows, X64, rtx4090]
+    runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 5
 
     steps:
