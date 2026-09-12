@@ -1,0 +1,137 @@
+name: Smoke Product Guitar Ear Integration
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_SMOKE_PRODUCT_GUITAR_EAR
+
+jobs:
+  smoke:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Checkout product integration branch
+        uses: actions/checkout@v5
+        with:
+          repository: WasanthaK/youtube-music-notes
+          ref: guitar-ear-v02d-integration
+          path: product
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Compile product integration files
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -m py_compile `
+            product\backend\guitar_ear_gate.py `
+            product\backend\guitar_engine.py `
+            product\backend\app.py
+          if ($LASTEXITCODE -ne 0) { throw "Product integration syntax check failed" }
+
+      - name: Smoke real Phase 2d runtime against held-out pairs
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
+          $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          $code = @'
+          import json
+          from pathlib import Path
+          from guitar_ear_gate import analyze_guitar_audio, guitar_ear_status
+
+          status = guitar_ear_status()
+          print("STATUS", json.dumps(status))
+          assert status["available"], status
+          assert abs(float(status["presence_segment_threshold"]) - 0.375) < 1e-9
+          assert abs(float(status["attack_threshold"]) - 0.55) < 1e-9
+
+          rows = [json.loads(line) for line in Path(r"C:\guitar-ear-data\phase2d-combined.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+          test = [r for r in rows if r.get("split") == "test" and r.get("pair_id") and str(r.get("source", "")).startswith("Synthetic")]
+          by_pair = {}
+          for row in test:
+              by_pair.setdefault(row["pair_id"], []).append(row)
+          pairs = []
+          for pair_id, pair_rows in by_pair.items():
+              pos = next((r for r in pair_rows if r.get("guitar_present") is True), None)
+              neg = next((r for r in pair_rows if r.get("guitar_present") is False), None)
+              if pos and neg:
+                  pairs.append((pair_id, pos, neg))
+              if len(pairs) >= 8:
+                  break
+          assert pairs, "No paired held-out rows found"
+
+          wins = 0
+          outputs = []
+          for pair_id, pos, neg in pairs:
+              p = analyze_guitar_audio(pos["audio"])
+              n = analyze_guitar_audio(neg["audio"])
+              wins += int(float(p["mean_presence"]) > float(n["mean_presence"]))
+              outputs.append({
+                  "pair": pair_id,
+                  "positive": p["mean_presence"],
+                  "negative": n["mean_presence"],
+                  "positive_attacks": p["attack_count"],
+                  "negative_attacks": n["attack_count"],
+              })
+          print("PAIR_RESULTS", json.dumps(outputs))
+          print(f"PAIR_WINS={wins}/{len(pairs)}")
+          assert wins >= max(1, len(pairs) - 1), "Runtime ranking regressed on held-out paired smoke set"
+          '@
+          $code = $code -replace '^          ', ''
+          & $python -c $code
+          if ($LASTEXITCODE -ne 0) { throw "Guitar Ear runtime smoke test failed" }
+
+      - name: Smoke onset-group gate logic without Basic Pitch runtime
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
+          $code = @'
+          import sys, types
+          basic_pitch = types.ModuleType("basic_pitch")
+          basic_pitch.ICASSP_2022_MODEL_PATH = "stub"
+          inference = types.ModuleType("basic_pitch.inference")
+          inference.run_inference = lambda *a, **k: None
+          notes = types.ModuleType("basic_pitch.note_creation")
+          notes.model_frames_to_time = lambda n: list(range(n))
+          notes.output_to_notes_polyphonic = lambda **k: []
+          sys.modules["basic_pitch"] = basic_pitch
+          sys.modules["basic_pitch.inference"] = inference
+          sys.modules["basic_pitch.note_creation"] = notes
+
+          import guitar_engine
+          supported = {"anchor": 1.05, "notes": [{"confidence": 0.60, "consensus": 0.67}]}
+          unsupported = {"anchor": 2.00, "notes": [{"confidence": 0.60, "consensus": 0.67}]}
+          fallback = {"anchor": 2.20, "notes": [{"confidence": 0.92, "consensus": 1.0}]}
+          ear = {
+              "available": True,
+              "active_intervals": [{"start": 0.0, "end": 3.0}],
+              "attack_times": [1.00],
+          }
+          kept, stats = guitar_engine.apply_guitar_ear_gate([supported, unsupported, fallback], ear)
+          print("GATE_STATS", stats)
+          assert len(kept) == 2
+          assert stats["attackMatchedGroups"] == 1
+          assert stats["strongFallbackGroups"] == 1
+          assert stats["rejectedWithoutAttackSupport"] == 1
+
+          outside = {"anchor": 4.0, "notes": [{"confidence": 0.99, "consensus": 1.0}]}
+          kept2, stats2 = guitar_engine.apply_guitar_ear_gate([outside], ear)
+          assert not kept2
+          assert stats2["rejectedOutsideActiveRegions"] == 1
+          print("GATE_LOGIC_OK=true")
+          '@
+          $code = $code -replace '^          ', ''
+          & $python -c $code
+          if ($LASTEXITCODE -ne 0) { throw "Onset gate logic smoke test failed" }
