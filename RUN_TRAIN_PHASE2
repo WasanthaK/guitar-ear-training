@@ -1,0 +1,1 @@
+Run the first guarded Phase 2 presence fine-tune for 5 epochs from the validated Phase 1 checkpoint using GuitarSet positives and NSynth non-guitar negatives.
