@@ -1,0 +1,51 @@
+name: Prepare NSynth Phase 2 Negatives
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_PREPARE_NSYNTH
+
+jobs:
+  prepare:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout private training repo
+        uses: actions/checkout@v5
+
+      - name: Verify Python and GuitarSet manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Guitar Ear Python environment missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\guitarset.cached.jsonl")) { throw "Cached GuitarSet manifest missing" }
+          & $python --version
+          if ($LASTEXITCODE -ne 0) { throw "Python check failed" }
+
+      - name: Download and extract NSynth valid and test
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\download_nsynth.py --dest "C:\guitar-ear-data\NSynth"
+          if ($LASTEXITCODE -ne 0) { throw "NSynth download/extraction failed" }
+
+      - name: Build Phase 2 manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\prepare_nsynth_negatives.py `
+            --nsynth-root "C:\guitar-ear-data\NSynth" `
+            --guitarset-manifest "C:\guitar-ear-data\guitarset.cached.jsonl" `
+            --out "C:\guitar-ear-data\phase2-guitarset-nsynth.jsonl" `
+            --negative-out "C:\guitar-ear-data\nsynth-negatives.jsonl" `
+            --per-instrument 24
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2 manifest preparation failed" }
+
+      - name: Validate Phase 2 data
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -c "import json,pathlib,wave,collections; p=pathlib.Path(r'C:\guitar-ear-data\phase2-guitarset-nsynth.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; c=collections.Counter((r['split'],bool(r.get('guitar_present'))) for r in rows); print('rows',len(rows)); print('counts',dict(c)); assert all(pathlib.Path(r['audio']).exists() for r in rows); neg=next(r for r in rows if not r.get('guitar_present')); w=wave.open(neg['audio'],'rb'); print('negative_wav',w.getframerate(),w.getnchannels(),w.getsampwidth(),w.getnframes()); assert (w.getframerate(),w.getnchannels(),w.getsampwidth())==(16000,1,2); w.close(); assert c[('train',True)]>0 and c[('train',False)]>0 and c[('val',True)]>0 and c[('val',False)]>0 and c[('test',True)]>0 and c[('test',False)]>0"
+          if ($LASTEXITCODE -ne 0) { throw "Phase 2 data validation failed" }
