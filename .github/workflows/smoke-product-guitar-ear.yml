@@ -45,6 +45,7 @@ jobs:
           $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
           $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
           $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          $script = Join-Path $env:RUNNER_TEMP "smoke_guitar_ear_runtime.py"
           $code = @'
           import json
           from pathlib import Path
@@ -76,6 +77,8 @@ jobs:
           for pair_id, pos, neg in pairs:
               p = analyze_guitar_audio(pos["audio"])
               n = analyze_guitar_audio(neg["audio"])
+              assert p.get("available"), p
+              assert n.get("available"), n
               wins += int(float(p["mean_presence"]) > float(n["mean_presence"]))
               outputs.append({
                   "pair": pair_id,
@@ -88,8 +91,9 @@ jobs:
           print(f"PAIR_WINS={wins}/{len(pairs)}")
           assert wins >= max(1, len(pairs) - 1), "Runtime ranking regressed on held-out paired smoke set"
           '@
-          $code = $code -replace '^          ', ''
-          & $python -c $code
+          $code = $code -replace '(?m)^          ', ''
+          $code | Set-Content -Path $script -Encoding utf8
+          & $python $script
           if ($LASTEXITCODE -ne 0) { throw "Guitar Ear runtime smoke test failed" }
 
       - name: Smoke onset-group gate logic without Basic Pitch runtime
@@ -97,6 +101,7 @@ jobs:
         run: |
           $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
           $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
+          $script = Join-Path $env:RUNNER_TEMP "smoke_guitar_ear_gate_logic.py"
           $code = @'
           import sys, types
           basic_pitch = types.ModuleType("basic_pitch")
@@ -132,6 +137,7 @@ jobs:
           assert stats2["rejectedOutsideActiveRegions"] == 1
           print("GATE_LOGIC_OK=true")
           '@
-          $code = $code -replace '^          ', ''
-          & $python -c $code
+          $code = $code -replace '(?m)^          ', ''
+          $code | Set-Content -Path $script -Encoding utf8
+          & $python $script
           if ($LASTEXITCODE -ne 0) { throw "Onset gate logic smoke test failed" }
