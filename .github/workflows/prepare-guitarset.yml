@@ -1,0 +1,58 @@
+name: Prepare GuitarSet
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  prepare:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH and verify environment
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Guitar Ear venv Python not found at $python" }
+          & $python -c "import numpy, jams; print('numpy', numpy.__version__); print('jams', jams.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw "Guitar Ear data dependencies are missing" }
+          ffmpeg -version | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "FFmpeg unavailable" }
+
+      - name: Download GuitarSet mono mic audio and annotations
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "C:\guitar-ear-data" | Out-Null
+          & $python guitar_ear\download_guitarset.py --dest "C:\guitar-ear-data\GuitarSet"
+          if ($LASTEXITCODE -ne 0) { throw "GuitarSet download failed" }
+
+      - name: Inspect extracted dataset
+        shell: powershell
+        run: |
+          Get-ChildItem "C:\guitar-ear-data\GuitarSet" | Select-Object Name,Length,LastWriteTime
+          if (-not (Test-Path "C:\guitar-ear-data\GuitarSet\annotation")) { throw "annotation directory missing" }
+          if (-not (Test-Path "C:\guitar-ear-data\GuitarSet\audio_mono-mic")) { throw "audio_mono-mic directory missing" }
+
+      - name: Build train validation test manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python guitar_ear\prepare_guitarset.py `
+            --annotations "C:\guitar-ear-data\GuitarSet\annotation" `
+            --audio "C:\guitar-ear-data\GuitarSet\audio_mono-mic" `
+            --out "C:\guitar-ear-data\guitarset.jsonl"
+          if ($LASTEXITCODE -ne 0) { throw "Manifest preparation failed" }
+
+      - name: Validate manifest split counts
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -c "import json,collections; p=r'C:\guitar-ear-data\guitarset.jsonl'; rows=[json.loads(x) for x in open(p,encoding='utf-8') if x.strip()]; c=collections.Counter(r['split'] for r in rows); print('rows',len(rows)); print('splits',dict(c)); assert c['train']>0 and c['val']>0 and c['test']>0"
+          if ($LASTEXITCODE -ne 0) { throw "Manifest validation failed" }
