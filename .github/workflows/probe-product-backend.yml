@@ -1,0 +1,84 @@
+name: Probe Product Backend Environment
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_PROBE_PRODUCT_BACKEND
+
+jobs:
+  probe:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout product integration branch
+        uses: actions/checkout@v5
+        with:
+          repository: WasanthaK/youtube-music-notes
+          ref: guitar-ear-v02d-integration
+          path: product
+
+      - name: Find Python environments with Basic Pitch
+        shell: powershell
+        run: |
+          $known = @(
+            "C:\Users\User\youtube-music-notes\backend\.venv\Scripts\python.exe",
+            "C:\Users\User\youtube-music-notes\.venv\Scripts\python.exe",
+            "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          )
+          $found = Get-ChildItem "C:\Users\User\youtube-music-notes" -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\Scripts\\python\.exe$' } |
+            Select-Object -ExpandProperty FullName
+          $candidates = @($known + $found | Select-Object -Unique)
+          $selected = $null
+          foreach ($candidate in $candidates) {
+            if (-not (Test-Path $candidate)) { continue }
+            Write-Host "PROBE=$candidate"
+            & $candidate -c "import basic_pitch, fastapi, pretty_midi; print('BASIC_PITCH_OK')" 2>&1
+            if ($LASTEXITCODE -eq 0) {
+              $selected = $candidate
+              break
+            }
+          }
+          if ($selected) {
+            Write-Host "BACKEND_PYTHON=$selected"
+            "BACKEND_PYTHON=$selected" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Host "BACKEND_PYTHON=NONE"
+          }
+
+      - name: Test combined backend imports when environment exists
+        shell: powershell
+        run: |
+          if (-not $env:BACKEND_PYTHON) {
+            Write-Host "No existing Basic Pitch backend Python environment found; requirements install will be needed before local launch."
+            exit 0
+          }
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
+          $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          $script = Join-Path $env:RUNNER_TEMP "probe_product_backend.py"
+          @'
+          import json
+          result = {}
+          try:
+              import torch
+              result["torch"] = torch.__version__
+          except Exception as exc:
+              result["torch_error"] = str(exc)
+          try:
+              import guitar_ear_gate
+              result["guitar_ear"] = guitar_ear_gate.guitar_ear_status()
+          except Exception as exc:
+              result["guitar_ear_import_error"] = str(exc)
+          try:
+              import app
+              result["app_import"] = True
+              result["health"] = app.health()
+          except Exception as exc:
+              result["app_import"] = False
+              result["app_error"] = str(exc)
+          print(json.dumps(result, default=str))
+          '@ | Set-Content -Path $script -Encoding utf8
+          & $env:BACKEND_PYTHON $script
+          if ($LASTEXITCODE -ne 0) { throw "Backend import probe failed" }
