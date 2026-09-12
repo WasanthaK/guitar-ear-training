@@ -1,0 +1,106 @@
+name: Full Product Guitar Ear Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_FULL_PRODUCT_GUITAR_EAR_SMOKE
+
+jobs:
+  smoke:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 120
+    steps:
+      - name: Checkout product integration branch
+        uses: actions/checkout@v5
+        with:
+          repository: WasanthaK/youtube-music-notes
+          ref: guitar-ear-v02d-integration
+          path: product
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Python 3.11
+        shell: powershell
+        run: |
+          py -3.11 --version
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.11 required by backend/start_windows.ps1 is not installed" }
+
+      - name: Create isolated backend smoke environment
+        shell: powershell
+        run: |
+          $venv = "C:\guitar-ear-data\venvs\youtube-music-notes-py311"
+          if (-not (Test-Path "$venv\Scripts\python.exe")) {
+            New-Item -ItemType Directory -Force -Path (Split-Path $venv) | Out-Null
+            py -3.11 -m venv $venv
+            if ($LASTEXITCODE -ne 0) { throw "Could not create Python 3.11 smoke venv" }
+          }
+          $python = "$venv\Scripts\python.exe"
+          & $python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
+          & $python -m pip install -r product\backend\requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "Backend requirements install failed" }
+          "BACKEND_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Import full FastAPI backend with Guitar Ear
+        shell: powershell
+        run: |
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
+          $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          $script = Join-Path $env:RUNNER_TEMP "full_backend_import.py"
+          @'
+          import json
+          import app
+          health = app.health()
+          print("HEALTH", json.dumps(health, default=str))
+          assert health["ok"] is True
+          assert health["guitar_ear"]["available"] is True, health
+          assert health["guitar_engine"] == "guitar-ear-v0.2d+basic-pitch-ensemble-v2-python"
+          '@ | Set-Content -Path $script -Encoding utf8
+          & $env:BACKEND_PYTHON $script
+          if ($LASTEXITCODE -ne 0) { throw "Full backend import/health smoke failed" }
+
+      - name: Run Basic Pitch plus Guitar Ear on a held-out pair
+        shell: powershell
+        run: |
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE\product\backend"
+          $env:GUITAR_EAR_CHECKPOINT = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          $env:GUITAR_EAR_CALIBRATION = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          $script = Join-Path $env:RUNNER_TEMP "full_transcription_smoke.py"
+          @'
+          import json
+          from pathlib import Path
+          from guitar_ear_gate import analyze_guitar_audio
+          from guitar_engine import build_guitar_transcription
+
+          pair_id = "29e356e6f340"
+          rows = [json.loads(line) for line in Path(r"C:\guitar-ear-data\phase2d-combined.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+          pair = [r for r in rows if r.get("pair_id") == pair_id and r.get("split") == "test"]
+          positive = next(r for r in pair if r.get("guitar_present") is True)
+          negative = next(r for r in pair if r.get("guitar_present") is False)
+
+          results = {}
+          for name, row in (("positive", positive), ("negative", negative)):
+              ear = analyze_guitar_audio(row["audio"])
+              transcription = build_guitar_transcription(row["audio"], guitar_ear=ear)
+              results[name] = {
+                  "ear_presence": ear.get("mean_presence"),
+                  "ear_attacks": ear.get("attack_count"),
+                  "engine": transcription["engine"],
+                  "playable_notes": transcription["summary"]["playableNotes"],
+                  "gate": transcription["summary"]["guitarEarGate"],
+              }
+          print("FULL_PAIR_RESULT", json.dumps(results))
+          assert results["positive"]["engine"] == "guitar-ear-v0.2d+basic-pitch-ensemble-v2-python"
+          assert results["negative"]["engine"] == "guitar-ear-v0.2d+basic-pitch-ensemble-v2-python"
+          assert results["positive"]["ear_presence"] > results["negative"]["ear_presence"]
+          assert results["negative"]["gate"]["postGateOnsetGroups"] <= results["negative"]["gate"]["preGateOnsetGroups"]
+          assert results["positive"]["gate"]["postGateOnsetGroups"] > 0
+          '@ | Set-Content -Path $script -Encoding utf8
+          & $env:BACKEND_PYTHON $script
+          if ($LASTEXITCODE -ne 0) { throw "Full Basic Pitch + Guitar Ear transcription smoke failed" }
