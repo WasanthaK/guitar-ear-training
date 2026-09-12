@@ -1,6 +1,8 @@
 name: Prepare GuitarSet
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -23,28 +25,44 @@ jobs:
           ffmpeg -version | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "FFmpeg unavailable" }
 
-      - name: Download GuitarSet mono mic audio and annotations
+      - name: Ensure GuitarSet material exists
         shell: powershell
         run: |
           $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
-          New-Item -ItemType Directory -Force -Path "C:\guitar-ear-data" | Out-Null
-          & $python guitar_ear\download_guitarset.py --dest "C:\guitar-ear-data\GuitarSet"
-          if ($LASTEXITCODE -ne 0) { throw "GuitarSet download failed" }
+          $root = "C:\guitar-ear-data\GuitarSet"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $jamsCount = @(Get-ChildItem $root -Recurse -Filter *.jams -File -ErrorAction SilentlyContinue).Count
+          $wavCount = @(Get-ChildItem $root -Recurse -Filter *.wav -File -ErrorAction SilentlyContinue).Count
+          Write-Host "Existing JAMS files: $jamsCount"
+          Write-Host "Existing WAV files: $wavCount"
+          if ($jamsCount -eq 0 -or $wavCount -eq 0) {
+            & $python guitar_ear\download_guitarset.py --dest $root
+            if ($LASTEXITCODE -ne 0) { throw "GuitarSet download failed" }
+          } else {
+            Write-Host "Using already extracted GuitarSet material."
+          }
 
-      - name: Inspect extracted dataset
+      - name: Inspect extracted dataset recursively
         shell: powershell
         run: |
-          Get-ChildItem "C:\guitar-ear-data\GuitarSet" | Select-Object Name,Length,LastWriteTime
-          if (-not (Test-Path "C:\guitar-ear-data\GuitarSet\annotation")) { throw "annotation directory missing" }
-          if (-not (Test-Path "C:\guitar-ear-data\GuitarSet\audio_mono-mic")) { throw "audio_mono-mic directory missing" }
+          $root = "C:\guitar-ear-data\GuitarSet"
+          $jams = @(Get-ChildItem $root -Recurse -Filter *.jams -File -ErrorAction SilentlyContinue)
+          $wavs = @(Get-ChildItem $root -Recurse -Filter *.wav -File -ErrorAction SilentlyContinue)
+          Write-Host "JAMS count: $($jams.Count)"
+          Write-Host "WAV count: $($wavs.Count)"
+          $jams | Select-Object -First 5 FullName
+          $wavs | Select-Object -First 5 FullName
+          if ($jams.Count -eq 0) { throw "No GuitarSet .jams annotation files found" }
+          if ($wavs.Count -eq 0) { throw "No GuitarSet .wav audio files found" }
 
       - name: Build train validation test manifest
         shell: powershell
         run: |
           $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $root = "C:\guitar-ear-data\GuitarSet"
           & $python guitar_ear\prepare_guitarset.py `
-            --annotations "C:\guitar-ear-data\GuitarSet\annotation" `
-            --audio "C:\guitar-ear-data\GuitarSet\audio_mono-mic" `
+            --annotations $root `
+            --audio $root `
             --out "C:\guitar-ear-data\guitarset.jsonl"
           if ($LASTEXITCODE -ne 0) { throw "Manifest preparation failed" }
 
