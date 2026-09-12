@@ -20,13 +20,14 @@ jobs:
       - name: Check or install Python 3.11
         shell: powershell
         run: |
-          $ErrorActionPreference = "Stop"
-          py -3.11 --version *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "Python 3.11 already installed."
-            py -3.11 --version
+          $ErrorActionPreference = "Continue"
+          $probe = & py -3.11 --version 2>&1
+          $probeExit = $LASTEXITCODE
+          if ($probeExit -eq 0) {
+            Write-Host "Python 3.11 already installed: $probe"
             exit 0
           }
+          Write-Host "Python 3.11 is not installed yet; continuing with winget."
 
           $winget = Get-Command winget -ErrorAction SilentlyContinue
           if (-not $winget) { throw "winget is unavailable; cannot install Python 3.11 automatically" }
@@ -46,8 +47,9 @@ jobs:
             & $candidate --version
             if ($LASTEXITCODE -ne 0) { throw "Installed Python 3.11 executable did not start" }
           } else {
-            py -3.11 --version
+            $verify = & py -3.11 --version 2>&1
             if ($LASTEXITCODE -ne 0) { throw "Python 3.11 install completed but runtime was not found" }
+            Write-Host $verify
           }
 
       - name: Report Python runtimes
