@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from data import ManifestItem, load_manifest
+from data import load_manifest
 from evaluate import binary_metrics, read_pcm16_mono
 from model import GuitarEar
 
@@ -123,6 +123,26 @@ def source_false_positive_rates(scores: np.ndarray, targets: np.ndarray, sources
     }
 
 
+def source_true_positive_rates(scores: np.ndarray, targets: np.ndarray, sources: list[str], threshold: float) -> dict:
+    totals: Counter[str] = Counter()
+    detected: Counter[str] = Counter()
+    for score, target, source in zip(scores, targets, sources):
+        if target < 0.5:
+            continue
+        totals[source] += 1
+        if score >= threshold:
+            detected[source] += 1
+    return {
+        source: {
+            'positive_items': totals[source],
+            'true_positives': detected[source],
+            'false_negatives': totals[source] - detected[source],
+            'recall': detected[source] / max(totals[source], 1),
+        }
+        for source in sorted(totals)
+    }
+
+
 def compact(split_data: dict, thresholds: dict[str, float]) -> dict:
     frame = scalar_metrics(split_data['frame_probs'], split_data['frame_targets'], thresholds['frame'])
     segment = scalar_metrics(split_data['segment_scores'], split_data['segment_targets'], thresholds['segment'])
@@ -138,6 +158,12 @@ def compact(split_data: dict, thresholds: dict[str, float]) -> dict:
         'frame_metrics': frame,
         'segment_metrics': segment,
         'clip_metrics': clip,
+        'positive_segment_recall_by_source': source_true_positive_rates(
+            split_data['segment_scores'], split_data['segment_targets'], split_data['segment_sources'], thresholds['segment']
+        ),
+        'positive_clip_recall_by_source': source_true_positive_rates(
+            split_data['clip_scores'], split_data['clip_targets'], split_data['clip_sources'], thresholds['clip']
+        ),
         'negative_segment_fpr_by_source': source_false_positive_rates(
             split_data['segment_scores'], split_data['segment_targets'], split_data['segment_sources'], thresholds['segment']
         ),
