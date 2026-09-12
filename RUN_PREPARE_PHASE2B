@@ -1,1 +1,1 @@
-Build Phase 2b manifest using GuitarSet positives plus NSynth valid guitar/non-guitar examples, while keeping the full NSynth test archive untouched for held-out evaluation.
+Rebuild Phase 2b manifest after excluding every NSynth valid instrument that appears in the full held-out NSynth test archive. Preserve attack-supervision masking for NSynth guitar positives.
