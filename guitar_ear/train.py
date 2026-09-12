@@ -106,6 +106,7 @@ def main() -> None:
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f'device={device}')
+    print('phase=1 attack-learning; GuitarSet presence labels are positive-only')
 
     train_ds = GuitarEarDataset(args.manifest, 'train', crop_seconds=args.crop_seconds, training=True)
     val_ds = GuitarEarDataset(args.manifest, 'val', crop_seconds=args.crop_seconds, training=False)
@@ -122,7 +123,11 @@ def main() -> None:
     for epoch in range(1, args.epochs + 1):
         train_stats = run_epoch(model, train_loader, optimizer, device, training=True)
         val_stats = run_epoch(model, val_loader, optimizer, device, training=False)
-        score = 0.45 * val_stats['presence_f1'] + 0.55 * val_stats['attack_f1']
+
+        # Phase 1 is attack-learning on GuitarSet. Presence is positive-only and
+        # therefore too easy to use for checkpoint selection. Keep it as a
+        # diagnostic metric, but select the checkpoint using attack F1 only.
+        score = val_stats['attack_f1']
         print(json.dumps({'epoch': epoch, 'train': train_stats, 'val': val_stats, 'score': score}))
 
         if score > best:
@@ -133,10 +138,12 @@ def main() -> None:
                     'sample_rate': 16000,
                     'hop_seconds': model.hop_seconds,
                     'best_score': best,
+                    'selection_metric': 'attack_f1',
+                    'training_phase': 'phase1_guitarset_attack_learning',
                 },
                 out_path,
             )
-            print(f'saved {out_path} score={best:.4f}')
+            print(f'saved {out_path} attack_f1={best:.4f}')
 
 
 if __name__ == '__main__':
