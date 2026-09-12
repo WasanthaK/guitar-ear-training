@@ -1,2 +1,2 @@
 Run merged youtube-music-notes main through the extension-compatible HTTP /transcribe contract and verify renderable guitar TAB payload.
-Retry after keeping uvicorn alive within the same Actions step.
+Retry with reusable Python E2E client and same-step uvicorn lifecycle.
