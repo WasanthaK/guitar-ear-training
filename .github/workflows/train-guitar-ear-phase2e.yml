@@ -1,0 +1,166 @@
+name: Train Guitar Ear Phase 2e Rhythm
+
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: Rhythm-branch epochs
+        required: true
+        default: '4'
+      batch_size:
+        description: Requested batch size; automatically reduced for shared GPU use
+        required: true
+        default: '32'
+  push:
+    branches: [phase2e-rhythm]
+    paths:
+      - RUN_TRAIN_PHASE2E
+
+concurrency:
+  group: guitar-ear-training-phase2e
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 240
+    env:
+      TRAIN_EPOCHS: ${{ github.event_name == 'push' && '4' || inputs.epochs }}
+      TRAIN_BATCH_SIZE: ${{ github.event_name == 'push' && '32' || inputs.batch_size }}
+
+    steps:
+      - name: Checkout Phase 2e branch
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify environment and frozen baseline
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $manifest = "C:\guitar-ear-data\phase2d-combined.jsonl"
+          $baseline = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          foreach ($p in @($python,$manifest,$baseline)) { if (-not (Test-Path $p)) { throw "Missing required artifact: $p" } }
+          & $python -c "import torch; assert torch.cuda.is_available(); print('GPU',torch.cuda.get_device_name(0)); print('CUDA',torch.version.cuda)"
+          if ($LASTEXITCODE -ne 0) { throw "CUDA/Python validation failed" }
+          ffmpeg -version | Select-Object -First 1
+
+      - name: Unit test rhythm tensor and Phase 2d parity
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try { & $python test_phase2e.py; if ($LASTEXITCODE -ne 0) { throw "Phase 2e smoke test failed" } }
+          finally { Pop-Location }
+
+      - name: Prepare audio-derived rhythm manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python prepare_phase2e_rhythm.py `
+              --input "C:\guitar-ear-data\phase2d-combined.jsonl" `
+              --output "C:\guitar-ear-data\phase2e-rhythm.jsonl" `
+              --max-seconds 30
+            if ($LASTEXITCODE -ne 0) { throw "Rhythm manifest preparation failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Verify rhythm coverage and split integrity
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          & $python -c "import json,pathlib,collections,statistics; p=pathlib.Path(r'C:\guitar-ear-data\phase2e-rhythm.jsonl'); rows=[json.loads(x) for x in p.read_text(encoding='utf-8').splitlines() if x.strip()]; c=collections.Counter(r['split'] for r in rows); a=sum(bool(r.get('rhythm_available')) for r in rows); conf=[float(r.get('rhythm_confidence') or 0) for r in rows if r.get('rhythm_available')]; print('rows',len(rows),'splits',dict(c),'available',a,'fraction',a/len(rows),'median_conf',statistics.median(conf) if conf else None); assert all(c[s]>0 for s in ('train','val','test')); assert a/len(rows) >= 0.50"
+          if ($LASTEXITCODE -ne 0) { throw "Rhythm coverage validation failed" }
+
+      - name: Select safe batch size for shared GPU
+        shell: powershell
+        run: |
+          $util = [int]((& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1))
+          $free = [int]((& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | Select-Object -First 1))
+          $requested = [int]$env:TRAIN_BATCH_SIZE
+          $selected = $requested
+          Write-Host "GPU utilization=$util% free_vram=$free MiB requested_batch=$requested"
+          if ($free -lt 2200) { throw "Free VRAM below 2200 MiB; refusing training" }
+          elseif ($free -lt 3500) { $selected = [Math]::Min($requested, 8) }
+          elseif ($free -lt 5000) { $selected = [Math]::Min($requested, 16) }
+          "TRAIN_BATCH_SIZE=$selected" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "selected_batch=$selected"
+
+      - name: Prepare clean Phase 2e checkpoint paths
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\guitar-ear-data\checkpoints" | Out-Null
+          foreach ($p in @(
+            "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.best.pt",
+            "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.latest.pt"
+          )) { if (Test-Path $p) { Remove-Item $p -Force } }
+
+      - name: Train isolated rhythm residual
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python train_phase2e.py `
+              --manifest "C:\guitar-ear-data\phase2e-rhythm.jsonl" `
+              --init-checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt" `
+              --epochs $env:TRAIN_EPOCHS `
+              --batch-size $env:TRAIN_BATCH_SIZE `
+              --num-workers 4 `
+              --prefetch-factor 2 `
+              --crop-seconds 3.0 `
+              --lr 0.0003 `
+              --rhythm-dropout 0.20 `
+              --out "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.best.pt" `
+              --latest-out "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.latest.pt"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2e training failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Held-out rhythm ablation evaluation
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
+          Push-Location guitar_ear
+          try {
+            & $python evaluate_phase2e.py `
+              --manifest "C:\guitar-ear-data\phase2e-rhythm.jsonl" `
+              --phase2d-checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt" `
+              --phase2e-checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.best.pt" `
+              --batch-size $env:TRAIN_BATCH_SIZE `
+              --num-workers 4 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\results\phase2e-evaluation.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2e held-out evaluation failed" }
+          }
+          finally { Pop-Location }
+
+      - name: Stage checkpoints
+        if: success()
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\checkpoints" | Out-Null
+          Copy-Item "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.best.pt" "$env:GITHUB_WORKSPACE\checkpoints\" -Force
+          Copy-Item "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-rhythm.latest.pt" "$env:GITHUB_WORKSPACE\checkpoints\" -Force
+
+      - name: GPU status after Phase 2e
+        if: always()
+        shell: powershell
+        run: nvidia-smi --query-gpu=name,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw --format=csv,noheader
+
+      - name: Upload Phase 2e experiment
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2e-rhythm-run-${{ github.run_number }}
+          path: |
+            checkpoints/guitar-ear-v0.2e-rhythm.best.pt
+            checkpoints/guitar-ear-v0.2e-rhythm.latest.pt
+            results/phase2e-evaluation.json
+          if-no-files-found: error
+          retention-days: 30
