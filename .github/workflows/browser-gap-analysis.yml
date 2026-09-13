@@ -1,0 +1,169 @@
+name: Browser Phase2d Gap Analysis
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/browser-gap-analysis.yml'
+      - 'RUN_BROWSER_GAP_ANALYSIS'
+
+permissions:
+  contents: write
+
+jobs:
+  analyze:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Checkout product branch
+        uses: actions/checkout@v5
+        with:
+          repository: WasanthaK/youtube-music-notes
+          ref: browser-phase2d-onnx
+          path: product
+
+      - name: Locate benchmark and run stage analysis
+        shell: powershell
+        run: |
+          $python = "C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe"
+          if (-not (Test-Path $python)) { throw "Backend Python missing: $python" }
+          $checkpoint = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt"
+          $calibration = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json"
+          foreach ($p in @($checkpoint,$calibration)) { if (-not (Test-Path $p)) { throw "Missing input: $p" } }
+
+          $root = "C:\Users\User\youtube-music-notes"
+          $audio = Get-ChildItem $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*FFdQVbCbW7g*" -and $_.Extension -match '^\.(wav|mp3|m4a|webm|ogg|flac|aac)$' } | Select-Object -First 1
+          if (-not $audio) { throw "FFdQVbCbW7g benchmark capture not found under $root" }
+          Write-Host "BENCHMARK_PATH=$($audio.FullName)"
+
+          $env:GUITAR_EAR_CHECKPOINT = $checkpoint
+          $env:GUITAR_EAR_CALIBRATION = $calibration
+          $env:GUITAR_EAR_DEVICE = "auto"
+          New-Item -ItemType Directory -Force -Path results | Out-Null
+          $env:BENCHMARK_AUDIO = $audio.FullName
+          @'
+import json, os, sys, math
+from pathlib import Path
+
+product_backend = Path(os.environ['GITHUB_WORKSPACE']) / 'product' / 'backend'
+sys.path.insert(0, str(product_backend))
+from guitar_ear_gate import analyze_guitar_audio
+from guitar_engine import (
+    run_inference, ICASSP_2022_MODEL_PATH, PASSES,
+    decode_pass, merge_pass_detections, is_teaching_candidate,
+    group_into_onsets,
+)
+
+audio = os.environ['BENCHMARK_AUDIO']
+ge = analyze_guitar_audio(audio)
+model_output = run_inference(audio, ICASSP_2022_MODEL_PATH)
+pass_results = [decode_pass(model_output, p) for p in PASSES]
+merged = merge_pass_detections(pass_results)
+teaching = [n for n in merged if is_teaching_candidate(n)]
+clusters = group_into_onsets(teaching)
+
+intervals = list(ge.get('active_intervals') or [])
+PAD = 0.08
+
+def in_active(t):
+    return any(float(i.get('start',0))-PAD <= t <= float(i.get('end',0))+PAD for i in intervals)
+
+presence_clusters = [c for c in clusters if in_active(float(c['anchor']))]
+
+def cluster_summary(c):
+    notes = c.get('notes') or []
+    return {
+        't': round(float(c['anchor']), 4),
+        'count': len(notes),
+        'best_confidence': round(max([float(n.get('confidence',0)) for n in notes] or [0]), 4),
+        'best_consensus': round(max([float(n.get('consensus',0)) for n in notes] or [0]), 4),
+        'midis': sorted({int(n['midi']) for n in notes}),
+    }
+
+def active_coverage(a,b):
+    if b <= a: return 0.0
+    covered = 0.0
+    for i in intervals:
+        s=max(a,float(i.get('start',0))); e=min(b,float(i.get('end',0)))
+        if e>s: covered += e-s
+    return min(1.0, covered/(b-a))
+
+def gaps(items, limit=10.0):
+    ts=[float(c['anchor']) for c in items if 0 <= float(c['anchor']) < limit]
+    out=[]
+    for a,b in zip(ts,ts[1:]):
+        gap=b-a
+        if gap > 0.75:
+            coverage=active_coverage(a,b)
+            raw_between=[c for c in clusters if a < float(c['anchor']) < b]
+            teaching_between=[c for c in presence_clusters if a < float(c['anchor']) < b]
+            out.append({
+                'from':round(a,4),'to':round(b,4),'gap':round(gap,4),
+                'phase2d_active_coverage':round(coverage,4),
+                'classification':'basic_pitch_candidate_gap' if coverage >= 0.65 else 'phase2d_presence_gap',
+                'raw_onset_groups_inside':len(raw_between),
+                'presence_kept_groups_inside':len(teaching_between),
+            })
+    return out
+
+first10_raw=[c for c in clusters if float(c['anchor']) < 10]
+first10_presence=[c for c in presence_clusters if float(c['anchor']) < 10]
+report={
+    'benchmark':'FFdQVbCbW7g',
+    'audio_path':audio,
+    'guitar_ear':{
+        'available':ge.get('available'),
+        'device':ge.get('device'),
+        'model':ge.get('model'),
+        'mean_presence':ge.get('mean_presence'),
+        'active_fraction':ge.get('active_fraction'),
+        'attack_count':ge.get('attack_count'),
+        'presence_segment_threshold':ge.get('presence_segment_threshold'),
+        'attack_threshold':ge.get('attack_threshold'),
+        'active_intervals':intervals,
+    },
+    'basic_pitch':{
+        'raw_by_pass':{PASSES[i]['id']:len(pass_results[i]) for i in range(len(PASSES))},
+        'merged_candidates':len(merged),
+        'teaching_candidates':len(teaching),
+        'pre_gate_onset_groups':len(clusters),
+        'presence_kept_onset_groups':len(presence_clusters),
+        'first10_pre_gate_groups':len(first10_raw),
+        'first10_presence_kept_groups':len(first10_presence),
+        'first10_pre_gate_timeline':[cluster_summary(c) for c in first10_raw],
+        'first10_presence_timeline':[cluster_summary(c) for c in first10_presence],
+    },
+    'first10_gap_analysis':gaps(presence_clusters,10.0),
+}
+
+# Also summarize all Phase2d active coverage in first ten seconds.
+report['first10_phase2d_active_seconds']=round(sum(max(0,min(10,float(i.get('end',0)))-max(0,float(i.get('start',0)))) for i in intervals),4)
+report['first10_longest_presence_onset_gap']=max([g['gap'] for g in report['first10_gap_analysis']] or [0])
+report['first10_gap_class_counts']={
+    'basic_pitch_candidate_gap':sum(1 for g in report['first10_gap_analysis'] if g['classification']=='basic_pitch_candidate_gap'),
+    'phase2d_presence_gap':sum(1 for g in report['first10_gap_analysis'] if g['classification']=='phase2d_presence_gap'),
+}
+
+out=Path(os.environ['GITHUB_WORKSPACE'])/'results'/'browser-gap-analysis.json'
+out.write_text(json.dumps(report,indent=2),encoding='utf-8')
+print(json.dumps(report,indent=2))
+'@ | Set-Content -Encoding UTF8 analyze_browser_gap.py
+          & $python analyze_browser_gap.py
+          if ($LASTEXITCODE -ne 0) { throw "Gap analysis failed" }
+
+      - name: Commit analysis report
+        shell: powershell
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/browser-gap-analysis.json
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "Record browser Phase2d gap analysis [skip ci]"
+            git push
+          } else {
+            Write-Host "No analysis changes to commit."
+          }
