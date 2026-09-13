@@ -1,0 +1,58 @@
+name: Sync Browser ONNX to Product
+
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-browser-onnx-to-product.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  sync:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v4
+
+      - name: Download validated browser ONNX artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: guitar-ear-v0.2d-browser-onnx
+          path: browser-onnx
+          github-token: ${{ github.token }}
+          run-id: 34740164590
+
+      - name: Copy model into product integration branch
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = 'C:\guitar-ear-data\worktrees\youtube-music-notes-browser-phase2d'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+
+          git clone --branch browser-phase2d-onnx --single-branch https://github.com/WasanthaK/youtube-music-notes.git $dest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone product integration branch.' }
+
+          $modelDir = Join-Path $dest 'extension\public\models'
+          New-Item -ItemType Directory -Force -Path $modelDir | Out-Null
+          Copy-Item "$env:GITHUB_WORKSPACE\browser-onnx\guitar-ear-v0.2d-core.onnx" $modelDir -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\browser-onnx\guitar-ear-v0.2d-core.onnx.data" $modelDir -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\browser-onnx\guitar-ear-v0.2d-calibration.json" $modelDir -Force
+
+          git -C $dest config user.name 'WasanthaK'
+          git -C $dest config user.email '63435992+WasanthaK@users.noreply.github.com'
+          git -C $dest add extension/public/models
+
+          $changes = git -C $dest status --porcelain
+          if (-not $changes) {
+            Write-Host 'Browser model files already match the branch.'
+            exit 0
+          }
+
+          git -C $dest commit -m 'Package validated Guitar Ear Phase-2d browser model'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not commit browser model files.' }
+          git -C $dest push origin HEAD:browser-phase2d-onnx
+          if ($LASTEXITCODE -ne 0) { throw 'Could not push browser model files to product branch.' }
