@@ -1,0 +1,24 @@
+name: Cleanup stale Actions
+
+on:
+  push:
+    paths:
+      - '.github/workflows/cleanup-stale-actions.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel obsolete runner jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          gh api -X POST repos/${GITHUB_REPOSITORY}/actions/runs/34737174459/cancel
+          gh api -X POST repos/${GITHUB_REPOSITORY}/actions/runs/34739735633/cancel
+          exit 0
