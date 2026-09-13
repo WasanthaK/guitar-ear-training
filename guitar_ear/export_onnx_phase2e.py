@@ -68,6 +68,9 @@ def main() -> None:
         torch_presence, torch_attack = core(log_mel, rhythm)
         torch_zero_presence, torch_zero_attack = core(log_mel, torch.zeros_like(rhythm))
 
+    # The legacy exporter is intentional. It is the same stable path used for
+    # the browser Phase-2d BiGRU and avoids the newer dynamo exporter's Windows
+    # console/output issues while preserving the standard ONNX GRU operator.
     torch.onnx.export(
         core,
         (log_mel, rhythm),
@@ -76,6 +79,7 @@ def main() -> None:
         output_names=['presence_logits', 'attack_logits'],
         opset_version=args.opset,
         do_constant_folding=True,
+        dynamo=False,
     )
 
     import onnx
@@ -85,7 +89,8 @@ def main() -> None:
     ort_presence, ort_attack = session.run(None, {'log_mel': log_mel.numpy(), 'rhythm': rhythm.numpy()})
     np.testing.assert_allclose(ort_presence, torch_presence.numpy(), rtol=args.rtol, atol=args.atol)
     np.testing.assert_allclose(ort_attack, torch_attack.numpy(), rtol=args.rtol, atol=args.atol)
-    ort_zero_presence, ort_zero_attack = session.run(None, {'log_mel': log_mel.numpy(), 'rhythm': np.zeros_like(rhythm.numpy())})
+    zeros = np.zeros_like(rhythm.numpy())
+    ort_zero_presence, ort_zero_attack = session.run(None, {'log_mel': log_mel.numpy(), 'rhythm': zeros})
     np.testing.assert_allclose(ort_zero_presence, torch_zero_presence.numpy(), rtol=args.rtol, atol=args.atol)
     np.testing.assert_allclose(ort_zero_attack, torch_zero_attack.numpy(), rtol=args.rtol, atol=args.atol)
 
