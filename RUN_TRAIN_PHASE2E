@@ -1,2 +1,2 @@
 phase2e rhythm-conditioned attack residual experiment
-rerun: batch-selector-fix
+rerun: strict-frozen-backbone
