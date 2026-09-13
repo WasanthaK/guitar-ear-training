@@ -6,6 +6,23 @@ import statistics
 from pathlib import Path
 
 
+def read_report(path: Path) -> dict:
+    raw = path.read_bytes()
+    encodings = []
+    if raw.startswith(b'\xff\xfe') or raw.startswith(b'\xfe\xff'):
+        encodings.extend(['utf-16', 'utf-16-le'])
+    elif raw.startswith(b'\xef\xbb\xbf'):
+        encodings.append('utf-8-sig')
+    encodings.extend(['utf-8-sig', 'utf-16', 'utf-16-le'])
+    last_error = None
+    for encoding in dict.fromkeys(encodings):
+        try:
+            return json.loads(raw.decode(encoding))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            last_error = exc
+    raise ValueError(f'Could not decode JSON report {path}: {last_error}')
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('files', nargs='+')
@@ -14,7 +31,7 @@ def main() -> None:
     rows = []
     for value in args.files:
         path = Path(value)
-        report = json.loads(path.read_text(encoding='utf-8-sig'))
+        report = read_report(path)
         test = report['test']
         rows.append({
             'file': path.name,
