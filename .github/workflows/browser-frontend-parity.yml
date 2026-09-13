@@ -1,0 +1,84 @@
+name: Browser Guitar Ear Frontend Parity
+
+on:
+  push:
+    paths:
+      - '.github/workflows/browser-frontend-parity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v4
+
+      - name: Checkout browser integration branch
+        uses: actions/checkout@v4
+        with:
+          repository: WasanthaK/youtube-music-notes
+          ref: browser-phase2d-onnx
+          path: product
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate exact PyTorch frontend reference
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'frontend-parity'
+          New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+          @'
+          import math
+          from pathlib import Path
+          import numpy as np
+          import torch
+          from guitar_ear.model import LogMelFrontend
+
+          out = Path(r"FRONTEND_FIXTURE_DIR")
+          sr = 16000
+          n = sr * 3
+          t = np.arange(n, dtype=np.float64) / sr
+          wave = (
+              0.31 * np.sin(2.0 * math.pi * 82.41 * t)
+              + 0.23 * np.sin(2.0 * math.pi * 220.0 * t + 0.17)
+              + 0.17 * np.sin(2.0 * math.pi * (110.0 * t + 95.0 * t * t))
+          )
+          for sample in (1600, 7333, 15111, 29007, 42123):
+              wave[sample:sample+5] += np.array([0.7, 0.45, 0.2, -0.1, -0.25], dtype=np.float64)
+          wave = np.clip(wave, -1.0, 1.0).astype(np.float32)
+
+          frontend = LogMelFrontend(sample_rate=sr).eval()
+          with torch.inference_mode():
+              expected = frontend(torch.from_numpy(wave)).squeeze(0).cpu().numpy().astype(np.float32)
+
+          wave.tofile(out / 'waveform.f32')
+          expected.tofile(out / 'pytorch-logmel.f32')
+          print('PYTORCH_FRONTEND_REFERENCE_OK', expected.shape, float(expected.mean()), float(expected.std(ddof=1)))
+          '@.Replace('FRONTEND_FIXTURE_DIR', ($fixture -replace '\\','\\')) | & $python -
+          if ($LASTEXITCODE -ne 0) { throw 'Could not generate PyTorch frontend reference.' }
+
+      - name: Install browser dependencies
+        shell: powershell
+        working-directory: product/extension
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm install
+          if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+
+      - name: Compare JavaScript frontend with PyTorch
+        shell: powershell
+        working-directory: product/extension
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'frontend-parity'
+          node scripts/test-guitar-ear-frontend.mjs (Join-Path $fixture 'waveform.f32') (Join-Path $fixture 'pytorch-logmel.f32')
+          if ($LASTEXITCODE -ne 0) { throw 'Browser frontend parity failed.' }
