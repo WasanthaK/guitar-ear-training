@@ -1,0 +1,24 @@
+name: Check Product Backend
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/check-product-backend.yml
+
+jobs:
+  check-backend:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 5
+    steps:
+      - name: Check localhost backend
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 10
+          $health | ConvertTo-Json -Depth 8
+          if (-not $health.ok) { throw 'Backend is not healthy' }
+          if (-not $health.guitar_ear.available) { throw 'Guitar Ear is unavailable' }
+          if ($health.guitar_engine -ne 'guitar-ear-v0.2d+basic-pitch-ensemble-v2-python') {
+            throw "Unexpected engine: $($health.guitar_engine)"
+          }
