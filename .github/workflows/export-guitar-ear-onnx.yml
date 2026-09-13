@@ -1,0 +1,68 @@
+name: Export Guitar Ear ONNX
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'guitar_ear/export_onnx_core.py'
+      - '.github/workflows/export-guitar-ear-onnx.yml'
+
+jobs:
+  export:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify frozen Phase-2d assets
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkpoint = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt'
+          $calibration = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json'
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          foreach ($p in @($checkpoint, $calibration, $python)) {
+            if (-not (Test-Path $p)) { throw "Missing required asset: $p" }
+          }
+          & $python --version
+
+      - name: Install ONNX tooling
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          & $python -m pip install onnx onnxruntime
+          if ($LASTEXITCODE -ne 0) { throw 'ONNX tooling install failed' }
+
+      - name: Export and verify numerical parity
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          $outDir = 'C:\guitar-ear-data\exports\guitar-ear-v0.2d-browser'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & $python -m guitar_ear.export_onnx_core `
+            --checkpoint 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt' `
+            --output (Join-Path $outDir 'guitar-ear-v0.2d-core.onnx')
+          if ($LASTEXITCODE -ne 0) { throw 'ONNX export/parity verification failed' }
+          Copy-Item 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json' (Join-Path $outDir 'guitar-ear-v0.2d-calibration.json') -Force
+          Get-ChildItem $outDir | Format-Table Name,Length
+
+      - name: Stage browser model artifact
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'onnx-artifact'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'C:\guitar-ear-data\exports\guitar-ear-v0.2d-browser\guitar-ear-v0.2d-core.onnx' $stage -Force
+          Copy-Item 'C:\guitar-ear-data\exports\guitar-ear-v0.2d-browser\guitar-ear-v0.2d-calibration.json' $stage -Force
+
+      - name: Upload ONNX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2d-browser-onnx
+          path: onnx-artifact/
+          if-no-files-found: error
+          retention-days: 90
