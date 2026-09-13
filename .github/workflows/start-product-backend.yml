@@ -1,0 +1,105 @@
+name: Start Product Backend
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - RUN_START_PRODUCT_BACKEND
+
+jobs:
+  start-backend:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 20
+
+    steps:
+      - name: Prepare product backend checkout
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = 'C:\guitar-ear-data\product-backend'
+          $repo = Join-Path $root 'youtube-music-notes'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          if (-not (Test-Path (Join-Path $repo '.git'))) {
+            git clone https://github.com/WasanthaK/youtube-music-notes.git $repo
+          } else {
+            git -C $repo fetch origin main
+            git -C $repo checkout main
+            git -C $repo reset --hard origin/main
+          }
+          git -C $repo rev-parse HEAD
+
+      - name: Verify runtime assets
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          $checkpoint = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt'
+          $calibration = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json'
+          foreach ($path in @($python, $checkpoint, $calibration)) {
+            if (-not (Test-Path $path)) { throw "Missing required asset: $path" }
+          }
+          & $python --version
+
+      - name: Ensure dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          $requirements = 'C:\guitar-ear-data\product-backend\youtube-music-notes\backend\requirements.txt'
+          & $python -m pip install -r $requirements
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
+
+      - name: Start detached backend if needed
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $healthUri = 'http://127.0.0.1:8765/health'
+          try {
+            $existing = Invoke-RestMethod -Uri $healthUri -TimeoutSec 3
+            if ($existing.ok -and $existing.guitar_ear.available) {
+              Write-Host 'Backend already healthy; leaving existing process running.'
+              exit 0
+            }
+          } catch {}
+
+          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
+          $backend = 'C:\guitar-ear-data\product-backend\youtube-music-notes\backend'
+          $logDir = 'C:\guitar-ear-data\logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+          $env:GUITAR_EAR_CHECKPOINT = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt'
+          $env:GUITAR_EAR_CALIBRATION = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json'
+          $env:RUNNER_TRACKING_ID = ''
+
+          Start-Process -FilePath $python `
+            -ArgumentList @('-m','uvicorn','app:app','--host','127.0.0.1','--port','8765') `
+            -WorkingDirectory $backend `
+            -RedirectStandardOutput (Join-Path $logDir 'youtube-music-notes-backend.out.log') `
+            -RedirectStandardError (Join-Path $logDir 'youtube-music-notes-backend.err.log') `
+            -WindowStyle Hidden
+
+          Write-Host 'Detached backend process started.'
+
+      - name: Verify Phase-2d backend health
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $uri = 'http://127.0.0.1:8765/health'
+          $health = $null
+          for ($i = 0; $i -lt 45; $i++) {
+            try {
+              $health = Invoke-RestMethod -Uri $uri -TimeoutSec 5
+              if ($health.ok) { break }
+            } catch {}
+            Start-Sleep -Seconds 2
+          }
+          if (-not $health -or -not $health.ok) {
+            $err = 'C:\guitar-ear-data\logs\youtube-music-notes-backend.err.log'
+            if (Test-Path $err) { Get-Content $err -Tail 120 }
+            throw 'Backend health check failed'
+          }
+          $health | ConvertTo-Json -Depth 8
+          if (-not $health.guitar_ear.available) { throw 'Guitar Ear Phase-2d unavailable' }
+          if ($health.guitar_engine -ne 'guitar-ear-v0.2d+basic-pitch-ensemble-v2-python') {
+            throw "Unexpected engine: $($health.guitar_engine)"
+          }
