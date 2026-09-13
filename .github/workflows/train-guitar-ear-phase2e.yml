@@ -81,8 +81,12 @@ jobs:
       - name: Select safe batch size for shared GPU
         shell: powershell
         run: |
-          $util = [int]((& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1))
-          $free = [int]((& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | Select-Object -First 1))
+          $utilOutput = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi utilization query failed" }
+          $freeOutput = & nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "nvidia-smi memory query failed" }
+          $util = [int]($utilOutput | Select-Object -First 1)
+          $free = [int]($freeOutput | Select-Object -First 1)
           $requested = [int]$env:TRAIN_BATCH_SIZE
           $selected = $requested
           Write-Host "GPU utilization=$util% free_vram=$free MiB requested_batch=$requested"
@@ -91,6 +95,7 @@ jobs:
           elseif ($free -lt 5000) { $selected = [Math]::Min($requested, 16) }
           "TRAIN_BATCH_SIZE=$selected" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "selected_batch=$selected"
+          exit 0
 
       - name: Prepare clean Phase 2e checkpoint paths
         shell: powershell
