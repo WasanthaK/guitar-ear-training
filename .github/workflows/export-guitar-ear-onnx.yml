@@ -7,57 +7,54 @@ on:
       - 'guitar_ear/export_onnx_core.py'
       - '.github/workflows/export-guitar-ear-onnx.yml'
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   export:
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
 
     steps:
-      - name: Checkout
+      - name: Checkout training repo
         uses: actions/checkout@v4
 
-      - name: Verify frozen Phase-2d assets
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $checkpoint = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt'
-          $calibration = 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json'
-          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
-          foreach ($p in @($checkpoint, $calibration, $python)) {
-            if (-not (Test-Path $p)) { throw "Missing required asset: $p" }
-          }
-          & $python --version
+      - name: Checkout product calibration
+        uses: actions/checkout@v4
+        with:
+          repository: WasanthaK/youtube-music-notes
+          path: product
 
-      - name: Install ONNX tooling
-        shell: powershell
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Recover frozen Phase-2d checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: guitar-ear-v0.2d-hardneg-run-1
+          path: recovered-checkpoint
+          github-token: ${{ github.token }}
+          run-id: 34687897789
+
+      - name: Install export tooling
         run: |
-          $ErrorActionPreference = 'Stop'
-          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
-          & $python -m pip install onnx onnxruntime
-          if ($LASTEXITCODE -ne 0) { throw 'ONNX tooling install failed' }
+          python -m pip install --upgrade pip
+          python -m pip install torch onnx onnxruntime numpy
 
       - name: Export and verify numerical parity
-        shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
-          $python = 'C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe'
-          $outDir = 'C:\guitar-ear-data\exports\guitar-ear-v0.2d-browser'
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          & $python -m guitar_ear.export_onnx_core `
-            --checkpoint 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt' `
-            --output (Join-Path $outDir 'guitar-ear-v0.2d-core.onnx')
-          if ($LASTEXITCODE -ne 0) { throw 'ONNX export/parity verification failed' }
-          Copy-Item 'C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-calibration.json' (Join-Path $outDir 'guitar-ear-v0.2d-calibration.json') -Force
-          Get-ChildItem $outDir | Format-Table Name,Length
-
-      - name: Stage browser model artifact
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $stage = Join-Path $env:GITHUB_WORKSPACE 'onnx-artifact'
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item 'C:\guitar-ear-data\exports\guitar-ear-v0.2d-browser\guitar-ear-v0.2d-core.onnx' $stage -Force
-          Copy-Item 'C:\guitar-ear-data\exports\guitar-ear-v0.2d-browser\guitar-ear-v0.2d-calibration.json' $stage -Force
+          set -euo pipefail
+          CHECKPOINT=$(find recovered-checkpoint -type f -name 'guitar-ear-v0.2d-hardneg.best.pt' -print -quit)
+          test -n "$CHECKPOINT"
+          mkdir -p onnx-artifact
+          python -m guitar_ear.export_onnx_core \
+            --checkpoint "$CHECKPOINT" \
+            --output onnx-artifact/guitar-ear-v0.2d-core.onnx
+          cp product/backend/guitar_ear_calibration.json onnx-artifact/guitar-ear-v0.2d-calibration.json
+          ls -lh onnx-artifact/
 
       - name: Upload ONNX artifact
         uses: actions/upload-artifact@v4
