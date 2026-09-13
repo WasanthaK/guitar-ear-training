@@ -62,8 +62,35 @@ def masked_attack_focal_loss(logits, targets, supervised_rows, alpha: float = 0.
     return (alpha_t * (1.0 - pt).pow(gamma) * bce).mean()
 
 
-def run_epoch(model, loader, optimizer, device, training: bool, rhythm_enabled: bool) -> dict[str, float]:
-    model.train(training)
+def set_model_mode(model: GuitarEarRhythm, training: bool, backbone_frozen: bool) -> None:
+    """Keep the Phase-2d acoustic path immutable during the isolated ablation.
+
+    requires_grad=False alone is not sufficient because BatchNorm running
+    statistics and dropout/GRU training behavior can still change under
+    model.train(). For the isolated Phase-2e experiment the whole model stays
+    in eval mode and only the new rhythm modules are switched back to train.
+    """
+    if not training:
+        model.eval()
+        return
+    if backbone_frozen:
+        model.eval()
+        model.rhythm_encoder.train()
+        model.rhythm_residual.train()
+        return
+    model.train()
+
+
+def run_epoch(
+    model,
+    loader,
+    optimizer,
+    device,
+    training: bool,
+    rhythm_enabled: bool,
+    backbone_frozen: bool,
+) -> dict[str, float]:
+    set_model_mode(model, training=training, backbone_frozen=backbone_frozen)
     total_loss = 0.0
     batches = 0
     presence_logits_all, presence_targets_all = [], []
@@ -173,9 +200,10 @@ def main() -> None:
         missing, _ = load_phase2d_checkpoint(model, checkpoint)
         print(f'initialized_from_phase2d={args.init_checkpoint} new_parameters={missing}', flush=True)
 
-    if not args.unfreeze_backbone:
+    backbone_frozen = not args.unfreeze_backbone
+    if backbone_frozen:
         freeze_phase2d_backbone(model)
-        print('experiment=isolated_rhythm_branch; phase2d backbone frozen', flush=True)
+        print('experiment=isolated_rhythm_branch; phase2d backbone frozen+eval', flush=True)
     else:
         print('experiment=joint_finetune; phase2d backbone trainable', flush=True)
 
@@ -190,9 +218,18 @@ def main() -> None:
         return
 
     for epoch in range(start_epoch, args.epochs + 1):
-        train_stats = run_epoch(model, train_loader, optimizer, device, training=True, rhythm_enabled=True)
-        val_rhythm = run_epoch(model, val_loader, None, device, training=False, rhythm_enabled=True)
-        val_zero = run_epoch(model, val_loader, None, device, training=False, rhythm_enabled=False)
+        train_stats = run_epoch(
+            model, train_loader, optimizer, device,
+            training=True, rhythm_enabled=True, backbone_frozen=backbone_frozen,
+        )
+        val_rhythm = run_epoch(
+            model, val_loader, None, device,
+            training=False, rhythm_enabled=True, backbone_frozen=backbone_frozen,
+        )
+        val_zero = run_epoch(
+            model, val_loader, None, device,
+            training=False, rhythm_enabled=False, backbone_frozen=backbone_frozen,
+        )
         score = val_rhythm['attack_f1']
         payload = {
             'epoch': epoch,
@@ -212,7 +249,8 @@ def main() -> None:
             'epoch': epoch,
             'selection_metric': 'validation rhythm-conditioned attack_f1',
             'training_phase': 'phase2e_rhythm_conditioned_attack_residual',
-            'phase2d_backbone_frozen': not args.unfreeze_backbone,
+            'phase2d_backbone_frozen': backbone_frozen,
+            'phase2d_backbone_eval_mode': backbone_frozen,
             'rhythm_dropout': args.rhythm_dropout,
             'validation_presence_f1': val_rhythm['presence_f1'],
             'validation_attack_f1_rhythm': val_rhythm['attack_f1'],
