@@ -13,8 +13,8 @@ class GuitarEarRhythm(GuitarEar):
 
     Presence remains purely acoustic. The original Phase-2d attack head also
     remains intact; rhythm contributes only a residual term whose final layer
-    is initialized to zero. Therefore loading a Phase-2d checkpoint produces
-    identical logits before the rhythm branch is trained.
+    is initialized to zero. The residual is explicitly gated by the rhythm
+    availability channel, so zero/missing rhythm is exactly Phase-2d.
     """
 
     def __init__(self, sample_rate: int = 16000, rhythm_features: int = RHYTHM_FEATURES) -> None:
@@ -70,8 +70,10 @@ class GuitarEarRhythm(GuitarEar):
             device=x.device,
             dtype=x.dtype,
         )
+        availability = rhythm[..., 7].clamp(0.0, 1.0)
         rhythm_embedding = self.rhythm_encoder(rhythm)
-        rhythm_delta = self.rhythm_residual(torch.cat([x, rhythm_embedding], dim=-1)).squeeze(-1)
+        raw_delta = self.rhythm_residual(torch.cat([x, rhythm_embedding], dim=-1)).squeeze(-1)
+        rhythm_delta = raw_delta * availability
 
         return {
             'presence_logits': presence_logits,
