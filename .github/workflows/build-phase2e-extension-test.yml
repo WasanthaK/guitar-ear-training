@@ -1,0 +1,167 @@
+name: Build Phase 2e Chrome Test Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [phase2e-rhythm]
+    paths: [RUN_BUILD_PHASE2E_EXTENSION]
+
+concurrency:
+  group: phase2e-extension-test
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download validated Phase-2e ONNX
+        uses: actions/download-artifact@v4
+        with:
+          name: guitar-ear-v0.2e-rhythm-browser-onnx
+          path: phase2e-model
+          github-token: ${{ github.token }}
+          run-id: 34750734133
+
+      - name: Checkout public extension integration branch
+        shell: powershell
+        run: |
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'product'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          git clone --depth 1 --branch browser-phase2d-onnx --single-branch https://github.com/WasanthaK/youtube-music-notes.git $dest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone browser-phase2d-onnx product branch' }
+          git -C $dest log -1 --oneline
+
+      - name: Inject validated Phase-2e model
+        shell: powershell
+        run: |
+          $modelDir = Join-Path $env:GITHUB_WORKSPACE 'product\extension\public\models'
+          New-Item -ItemType Directory -Force -Path $modelDir | Out-Null
+          Copy-Item "$env:GITHUB_WORKSPACE\phase2e-model\guitar-ear-v0.2e-rhythm-core.onnx" $modelDir -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\phase2e-model\guitar-ear-v0.2e-rhythm-calibration.json" $modelDir -Force
+          $hash = (Get-FileHash (Join-Path $modelDir 'guitar-ear-v0.2e-rhythm-core.onnx') -Algorithm SHA256).Hash.ToLower()
+          Write-Host "phase2e_onnx_sha256=$hash"
+          if ($hash -ne '3c900167abcf4157f4e9acee1bdf85f9c870c64fd454d14d67297f2523681911') {
+            throw "Phase-2e ONNX digest mismatch: $hash"
+          }
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: product/extension/package.json
+
+      - name: Install extension dependencies
+        working-directory: product/extension
+        shell: powershell
+        run: npm install
+
+      - name: Verify Phase-2e JS Python rhythm parity
+        working-directory: product/extension
+        shell: powershell
+        run: |
+          node scripts/test-guitar-ear-rhythm.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Phase-2e JS/Python rhythm parity failed' }
+
+      - name: Verify existing tempo analyzer
+        working-directory: product/extension
+        shell: powershell
+        run: |
+          node scripts/test-tempo-analysis.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Tempo analyzer test failed' }
+
+      - name: Apply browser integration patches
+        working-directory: product/extension
+        shell: powershell
+        run: |
+          node scripts/patch-soft-presence-v0412.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Soft presence patch failed' }
+          node scripts/patch-tempo-offscreen-v050.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Tempo/offscreen patch failed' }
+          node scripts/patch-tempo-engine-link-v050.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Phase-2e engine patch failed' }
+
+      - name: Build extension bundle
+        working-directory: product/extension
+        shell: powershell
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Extension build failed' }
+
+      - name: Prepare ready-to-load package
+        shell: powershell
+        run: |
+          $src = Join-Path $env:GITHUB_WORKSPACE 'product\extension'
+          $pkg = Join-Path $env:GITHUB_WORKSPACE 'extension-package'
+          if (Test-Path $pkg) { Remove-Item -Recurse -Force $pkg }
+          New-Item -ItemType Directory -Force -Path (Join-Path $pkg 'dist') | Out-Null
+          foreach ($file in @(
+            'manifest.json','offscreen.html','popup.html','popup.js','popup.css',
+            'result.html','result.js','result.css','original-audio.js','critic.js',
+            'diagnostic-upload.js','clean-playback.js','service_worker.js','service-worker-diagnostic.js'
+          )) { Copy-Item (Join-Path $src $file) $pkg -Force }
+          Copy-Item (Join-Path $src 'dist\offscreen.bundle.js') (Join-Path $pkg 'dist') -Force
+          Copy-Item (Join-Path $src 'dist\models') (Join-Path $pkg 'dist\models') -Recurse -Force
+          Copy-Item (Join-Path $src 'dist\ort') (Join-Path $pkg 'dist\ort') -Recurse -Force
+
+      - name: Validate packaged Phase-2e extension
+        shell: powershell
+        run: |
+          $pkg = Join-Path $env:GITHUB_WORKSPACE 'extension-package'
+          foreach ($file in @(
+            'manifest.json','service_worker.js','service-worker-diagnostic.js','original-audio.js',
+            'critic.js','diagnostic-upload.js','clean-playback.js','dist\offscreen.bundle.js',
+            'dist\models\guitar-ear-v0.2e-rhythm-core.onnx',
+            'dist\models\guitar-ear-v0.2e-rhythm-calibration.json',
+            'dist\models\guitar-ear-v0.2d-core.onnx',
+            'dist\models\guitar-ear-v0.2d-core.onnx.data',
+            'dist\models\guitar-ear-v0.2d-calibration.json',
+            'dist\ort\ort-wasm-simd-threaded.mjs','dist\ort\ort-wasm-simd-threaded.wasm'
+          )) { if (-not (Test-Path (Join-Path $pkg $file))) { throw "Missing package file: $file" } }
+
+          $manifest = Get-Content (Join-Path $pkg 'manifest.json') -Raw | ConvertFrom-Json
+          if ($manifest.version -ne '0.5.1') { throw "Expected v0.5.1, got $($manifest.version)" }
+          if ($manifest.host_permissions -contains 'http://127.0.0.1/*' -or $manifest.host_permissions -contains 'http://localhost/*') {
+            throw 'Packaged extension must not contain localhost permissions'
+          }
+
+          $bundle = Get-Content (Join-Path $pkg 'dist\offscreen.bundle.js') -Raw
+          foreach ($marker in @(
+            'guitar-ear-v0.2e-rhythm-core.onnx',
+            'phase2e-rhythm',
+            'overlap-frame-presence-rhythm-conditioned-v1',
+            'Guitar Ear Phase-2e is listening with rhythm conditioning in Chrome',
+            'guitar-ear-v0.2e-rhythm+basic-pitch-ensemble-v3-browser',
+            'guitar-ear-v0.2d-hardneg.best.pt',
+            'spectral-flux-autocorrelation-v1',
+            'tempo-grid-v1',
+            'browser-tempo-v1',
+            'chrome-extension-browser'
+          )) { if (-not $bundle.Contains($marker)) { throw "Missing packaged marker: $marker" } }
+          if ($bundle.Contains('127.0.0.1:8765/transcribe')) { throw 'Package still references localhost transcription backend' }
+
+          $hash = (Get-FileHash (Join-Path $pkg 'dist\models\guitar-ear-v0.2e-rhythm-core.onnx') -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '3c900167abcf4157f4e9acee1bdf85f9c870c64fd454d14d67297f2523681911') { throw 'Packaged Phase-2e model digest mismatch' }
+          Write-Host 'PHASE2E_EXTENSION_PACKAGE_OK v0.5.1'
+
+      - name: Upload ready-to-load Phase-2e extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-music-notes-chrome-extension-phase2e-v0.5.1
+          path: extension-package/
+          if-no-files-found: error
+          retention-days: 30
