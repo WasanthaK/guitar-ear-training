@@ -29,7 +29,6 @@ def make_loader(dataset, batch_size: int, num_workers: int, device: torch.device
 @torch.no_grad()
 def collect(base, conditioned, loader, device) -> dict[str, torch.Tensor | float]:
     base_attack, zero_attack, rhythm_attack, targets = [], [], [], []
-    base_presence, conditioned_presence = [], []
     max_zero_diff = 0.0
     max_presence_diff = 0.0
     available_rows = 0
@@ -55,8 +54,6 @@ def collect(base, conditioned, loader, device) -> dict[str, torch.Tensor | float
             max_presence_diff,
             float((base_out['presence_logits'][:, :frames] - rhythm_out['presence_logits'][:, :frames]).abs().max().cpu()),
         )
-        base_presence.append(base_out['presence_logits'][:, :frames].cpu())
-        conditioned_presence.append(rhythm_out['presence_logits'][:, :frames].cpu())
 
         if bool(supervised.any()):
             base_attack.append(base_out['attack_logits'][:, :frames].cpu()[supervised])
@@ -150,12 +147,14 @@ def main() -> None:
         report['test']['phase2e_rhythm']['recall'] - report['test']['phase2d_audio_only']['recall']
     )
 
+    # Emit the complete report before enforcing the experimental invariants so
+    # a failed assertion still leaves enough evidence to diagnose the cause.
+    print(json.dumps(report, indent=2), flush=True)
+
     if report['validation']['max_zero_vs_phase2d_logit_diff'] > 1e-5 or report['test']['max_zero_vs_phase2d_logit_diff'] > 1e-5:
         raise RuntimeError('Zero-rhythm ablation is no longer equivalent to Phase-2d')
     if report['validation']['max_presence_logit_diff'] > 1e-5 or report['test']['max_presence_logit_diff'] > 1e-5:
         raise RuntimeError('Phase-2e unexpectedly changed the acoustic presence path')
-
-    print(json.dumps(report, indent=2), flush=True)
 
 
 if __name__ == '__main__':
