@@ -1,2 +1,2 @@
-Locate the two reserved Guitar Ear real-audio benchmark captures on the Windows project machine without modifying them.
-Requested for frozen-threshold Phase-2d external sanity check after product-main merge.
+Locate reserved benchmark captures and emit paths.
+Triggered 2026-09-13T16:02+08:00 for browser Phase-2d gap analysis.
