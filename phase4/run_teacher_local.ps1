@@ -29,7 +29,7 @@ $tags.models | ForEach-Object { Write-Host (" - " + $_.name) }
 
 Push-Location $repoRoot
 try {
-    & $python phase4\teacher_smoke.py `
+    & $python phase4\teacher_smoke_v2.py `
         --fixture phase4\fixtures\guitar_only_30_34.json `
         --output $outFile `
         --model $model `
@@ -50,6 +50,7 @@ Write-Host ("Real gesture: " + $r.real_window.output.gesture)
 Write-Host ("Real decisions: " + ($r.real_window.decision_counts | ConvertTo-Json -Compress))
 Write-Host ("Real roles: " + ($r.real_window.role_counts | ConvertTo-Json -Compress))
 Write-Host ("Real teacher confidence: " + $r.real_window.output.confidence)
+Write-Host ("Teacher chunks: " + $r.real_window.metrics.chunk_count)
 Write-Host ("Saved: " + $outFile)
 Write-Host ''
 Write-Host 'GPU after teacher run (model is requested to unload after the final call):'
