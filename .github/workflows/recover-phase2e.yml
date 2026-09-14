@@ -1,0 +1,57 @@
+name: Recover Guitar Ear Phase-2e artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/recover-phase2e.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    name: Recover seed-29 checkpoint and provenance
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out private training repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Inventory and copy Phase-2e artifacts
+        id: recover
+        shell: powershell
+        continue-on-error: true
+        run: .\tools\recover_phase2e.ps1
+
+      - name: Inspect checkpoint structure
+        if: always() && steps.recover.outputs.checkpoint_found == 'true'
+        shell: powershell
+        continue-on-error: true
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $checkpoint = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-seed29.best.pt"
+          $out = Join-Path $env:RUNNER_TEMP "phase2e-recovery"
+          & $python .\tools\inspect_phase2e_checkpoint.py $checkpoint (Join-Path $out "checkpoint-inspection.json")
+          if ($LASTEXITCODE -ne 0) { throw "Checkpoint inspection failed with exit code $LASTEXITCODE" }
+
+      - name: Upload private recovery bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-phase2e-recovery-seed29-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\phase2e-recovery
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 6
+
+      - name: Require the seed-29 checkpoint
+        if: always()
+        shell: powershell
+        run: |
+          if ("${{ steps.recover.outputs.checkpoint_found }}" -ne "true") {
+            throw "Phase-2e seed-29 checkpoint was not found at the expected persistent path. Review the uploaded inventory."
+          }
