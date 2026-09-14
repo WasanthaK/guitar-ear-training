@@ -1,0 +1,34 @@
+name: Phase 4 Qwen Teacher Pilot
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - phase2e-rhythm
+    paths:
+      - RUN_PHASE4_QWEN
+
+jobs:
+  teacher:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: GPU
+        shell: powershell
+        run: nvidia-smi
+      - name: Ollama models
+        shell: powershell
+        run: ollama list
+      - name: Qwen teacher smoke
+        shell: powershell
+        run: |
+          $py = "C:\guitar-ear-data\venvs\youtube-music-notes-py311\Scripts\python.exe"
+          if (-not (Test-Path $py)) { $py = "python" }
+          & $py guitar_ear\qwen_teacher.py
+      - name: Upload teacher result
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase4-qwen-teacher-pilot
+          path: phase4_qwen_smoke_result.json
+          retention-days: 30
