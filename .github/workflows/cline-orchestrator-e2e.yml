@@ -36,6 +36,11 @@ jobs:
       ORCH_TEST_WORKSPACE: C:\Users\User\Quotes
 
     steps:
+      - name: Use Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Show runner environment
         shell: powershell
         run: |
@@ -45,15 +50,36 @@ jobs:
           git --version
           ollama --version
 
-      - name: Verify Ollama and model
+      - name: Verify and warm Ollama OpenAI endpoint
         shell: powershell
         run: |
-          $response = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
-          $names = @($response.models | ForEach-Object { $_.name })
+          $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
+          $names = @($tags.models | ForEach-Object { $_.name })
           Write-Host "Ollama models: $($names -join ', ')"
           if ($names -notcontains $env:ORCH_MODEL) {
             throw "Required Ollama model '$env:ORCH_MODEL' is not installed"
           }
+
+          Write-Host '--- ollama ps before warmup ---'
+          ollama ps
+
+          $payload = @{
+            model = $env:ORCH_MODEL
+            messages = @(@{ role = 'user'; content = 'Reply with only OK.' })
+            max_tokens = 8
+            stream = $false
+          } | ConvertTo-Json -Depth 6
+
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $reply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/v1/chat/completions' `
+            -Method Post -ContentType 'application/json' -Body $payload -TimeoutSec 240
+          $sw.Stop()
+          $content = [string]$reply.choices[0].message.content
+          Write-Host "Direct Ollama reply in $($sw.ElapsedMilliseconds)ms: $content"
+          if ([string]::IsNullOrWhiteSpace($content)) { throw 'Direct Ollama chat completion returned no content' }
+
+          Write-Host '--- ollama ps after warmup ---'
+          ollama ps
 
       - name: Prepare latest orchestrator checkout
         id: prepare
@@ -97,7 +123,7 @@ jobs:
             Write-Host "Daemon PID: $($proc.Id)"
 
             $ready = $false
-            for ($i = 0; $i -lt 60; $i++) {
+            for ($i = 0; $i -lt 120; $i++) {
               Start-Sleep -Milliseconds 500
               try {
                 $health = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/health" -Method Get -TimeoutSec 2
@@ -119,17 +145,21 @@ jobs:
             Write-Host "Task: $taskId"
 
             $terminal = $null
-            for ($i = 0; $i -lt 240; $i++) {
-              Start-Sleep -Milliseconds 500
+            $lastStatus = $null
+            for ($i = 0; $i -lt 420; $i++) {
+              Start-Sleep -Seconds 1
               $current = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/tasks/$taskId" -Method Get -TimeoutSec 5
-              Write-Host "status=$($current.status)"
+              if ($current.status -ne $lastStatus -or ($i % 15) -eq 0) {
+                Write-Host "status=$($current.status); elapsed=$($i + 1)s"
+                $lastStatus = $current.status
+              }
               if ($current.status -in @('completed','failed','aborted')) {
                 $terminal = $current
                 break
               }
             }
 
-            if ($null -eq $terminal) { throw 'Task did not reach a terminal state' }
+            if ($null -eq $terminal) { throw 'Task did not reach a terminal state before E2E deadline' }
             if ($terminal.status -ne 'completed') {
               throw "Task ended with status '$($terminal.status)': $($terminal.error)"
             }
