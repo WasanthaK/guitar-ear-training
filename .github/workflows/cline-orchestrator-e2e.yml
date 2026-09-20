@@ -1,0 +1,206 @@
+name: Cline Orchestrator Local E2E
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/cline-orchestrator-e2e.yml
+
+concurrency:
+  group: cline-orchestrator-local-e2e
+  cancel-in-progress: false
+
+jobs:
+  read-only-smoke:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 20
+    env:
+      ORCH_PROVIDER: ollama-openai
+      ORCH_MODEL: qwen38-27b-192k:latest
+      ORCH_BASE_URL: http://localhost:11434
+      ORCH_CONTEXT_WINDOW: '196608'
+      ORCH_MAX_INPUT_TOKENS: '180000'
+      ORCH_MAX_TOKENS_PER_TURN: '4096'
+      ORCH_REASONING_EFFORT: none
+      ORCH_TIMEOUT_MS: '0'
+      ORCH_MAX_ITERATIONS: '0'
+      ORCH_STALL_TIMEOUT_MS: '300000'
+      ORCH_MAX_RETRIES: '2'
+      ORCH_RETRY_DELAY_MS: '5000'
+      ORCH_AUTO_APPROVE_COMMANDS: 'false'
+      ORCH_AUTO_APPROVE_EDITS: 'false'
+      ORCH_DAEMON_HOST: 127.0.0.1
+      ORCH_DAEMON_PORT: '4327'
+      ORCH_DAEMON_URL: http://127.0.0.1:4327
+      ORCH_TEST_WORKSPACE: C:\Users\User\Quotes
+
+    steps:
+      - name: Show runner environment
+        shell: powershell
+        run: |
+          Write-Host "Computer: $env:COMPUTERNAME"
+          node --version
+          npm --version
+          git --version
+          ollama --version
+
+      - name: Verify Ollama and model
+        shell: powershell
+        run: |
+          $response = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
+          $names = @($response.models | ForEach-Object { $_.name })
+          Write-Host "Ollama models: $($names -join ', ')"
+          if ($names -notcontains $env:ORCH_MODEL) {
+            throw "Required Ollama model '$env:ORCH_MODEL' is not installed"
+          }
+
+      - name: Prepare latest orchestrator checkout
+        id: prepare
+        shell: powershell
+        run: |
+          $orch = Join-Path $env:RUNNER_TEMP 'cline-orchestrator-e2e'
+          if (Test-Path $orch) {
+            Remove-Item -LiteralPath $orch -Recurse -Force
+          }
+          git clone --depth 1 --branch phase-1/bootstrap https://github.com/WasanthaK/cline-orchestrator.git $orch
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to clone cline-orchestrator' }
+          Push-Location $orch
+          try {
+            npm install
+            if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
+            npm run typecheck
+            if ($LASTEXITCODE -ne 0) { throw 'typecheck failed' }
+            $head = git rev-parse HEAD
+            Write-Host "Orchestrator HEAD: $head"
+          } finally {
+            Pop-Location
+          }
+          "orch=$orch" >> $env:GITHUB_OUTPUT
+
+      - name: Start isolated orchestrator daemon
+        id: daemon
+        shell: powershell
+        run: |
+          $orch = '${{ steps.prepare.outputs.orch }}'
+          $stdout = Join-Path $env:RUNNER_TEMP 'cline-orchestrator-daemon.out.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'cline-orchestrator-daemon.err.log'
+          Remove-Item $stdout,$stderr -ErrorAction SilentlyContinue
+
+          $proc = Start-Process -FilePath 'npm.cmd' `
+            -ArgumentList @('run','dev','--','daemon',$env:ORCH_TEST_WORKSPACE) `
+            -WorkingDirectory $orch `
+            -RedirectStandardOutput $stdout `
+            -RedirectStandardError $stderr `
+            -PassThru
+
+          Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'cline-orchestrator-daemon.pid') -Value $proc.Id
+          Write-Host "Daemon PID: $($proc.Id)"
+
+          $ready = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 500
+            try {
+              $health = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/health" -Method Get -TimeoutSec 2
+              if ($health.status -eq 'running') {
+                $ready = $true
+                Write-Host "Daemon ready: $($health | ConvertTo-Json -Depth 6 -Compress)"
+                break
+              }
+            } catch {
+              # Keep polling while ClineCore initializes.
+            }
+          }
+
+          if (-not $ready) {
+            Write-Host '--- daemon stdout ---'
+            if (Test-Path $stdout) { Get-Content $stdout }
+            Write-Host '--- daemon stderr ---'
+            if (Test-Path $stderr) { Get-Content $stderr }
+            throw 'Orchestrator daemon did not become healthy'
+          }
+
+      - name: Run read-only task and validate durable state
+        shell: powershell
+        run: |
+          $goal = 'Inspect ui/requestquote-ui/package.json and tell me only the React version. Do not modify anything.'
+          $body = @{ goal = $goal } | ConvertTo-Json
+          $task = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/run" -Method Post -ContentType 'application/json' -Body $body
+          $taskId = $task.id
+          Write-Host "Task: $taskId"
+
+          $terminal = $null
+          for ($i = 0; $i -lt 240; $i++) {
+            Start-Sleep -Milliseconds 500
+            $current = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/tasks/$taskId" -Method Get -TimeoutSec 5
+            Write-Host "status=$($current.status)"
+            if ($current.status -in @('completed','failed','aborted')) {
+              $terminal = $current
+              break
+            }
+          }
+
+          if ($null -eq $terminal) { throw 'Task did not reach a terminal state' }
+          if ($terminal.status -ne 'completed') {
+            throw "Task ended with status '$($terminal.status)': $($terminal.error)"
+          }
+          if ($terminal.lastOutput -notmatch '19\.2\.3') {
+            throw "Unexpected task output: $($terminal.lastOutput)"
+          }
+
+          $before = $terminal.lastRunGit.before
+          $after = $terminal.lastRunGit.after
+          if ($null -eq $before -or $null -eq $after) { throw 'Missing Git before/after snapshots' }
+          if (-not $before.available -or -not $after.available) {
+            throw "Git snapshot unavailable. before=$($before.error) after=$($after.error)"
+          }
+          if ($before.head -ne $after.head) { throw "HEAD changed: $($before.head) -> $($after.head)" }
+          if ($before.branch -ne $after.branch) { throw "Branch changed: $($before.branch) -> $($after.branch)" }
+          if ($before.changedFiles -ne $after.changedFiles) {
+            throw "Read-only task changed dirty-file count: $($before.changedFiles) -> $($after.changedFiles)"
+          }
+          if ($before.dirty -ne $after.dirty) {
+            throw "Read-only task changed dirty state: $($before.dirty) -> $($after.dirty)"
+          }
+
+          $orchestratorLeaks = @($after.statusLines | Where-Object { $_ -match '\.orchestrator[/\\]' })
+          if ($orchestratorLeaks.Count -gt 0) {
+            throw "Snapshot incorrectly includes orchestrator bookkeeping: $($orchestratorLeaks -join '; ')"
+          }
+
+          $events = @(Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/tasks/$taskId/events" -Method Get -TimeoutSec 5)
+          $types = @($events | ForEach-Object { $_.type })
+          Write-Host "Events: $($types -join ' -> ')"
+          foreach ($required in @('queued','git_snapshot','run_started','session_started','completed')) {
+            if ($types -notcontains $required) { throw "Missing required event '$required'" }
+          }
+          $gitEvents = @($events | Where-Object { $_.type -eq 'git_snapshot' })
+          if ($gitEvents.Count -lt 2) { throw "Expected at least two git_snapshot events; found $($gitEvents.Count)" }
+
+          Write-Host '--- terminal task ---'
+          $terminal | ConvertTo-Json -Depth 10
+
+      - name: Show daemon logs
+        if: always()
+        shell: powershell
+        run: |
+          $stdout = Join-Path $env:RUNNER_TEMP 'cline-orchestrator-daemon.out.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'cline-orchestrator-daemon.err.log'
+          Write-Host '--- daemon stdout ---'
+          if (Test-Path $stdout) { Get-Content $stdout }
+          Write-Host '--- daemon stderr ---'
+          if (Test-Path $stderr) { Get-Content $stderr }
+
+      - name: Stop isolated daemon
+        if: always()
+        shell: powershell
+        run: |
+          $pidFile = Join-Path $env:RUNNER_TEMP 'cline-orchestrator-daemon.pid'
+          if (Test-Path $pidFile) {
+            $daemonPid = [int](Get-Content $pidFile | Select-Object -First 1)
+            $proc = Get-Process -Id $daemonPid -ErrorAction SilentlyContinue
+            if ($proc) {
+              Write-Host "Stopping daemon PID $daemonPid"
+              Stop-Process -Id $daemonPid -Force -ErrorAction SilentlyContinue
+            }
+          }
