@@ -14,7 +14,7 @@ concurrency:
 jobs:
   read-only-smoke:
     runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       ORCH_PROVIDER: ollama-openai
       ORCH_MODEL: qwen38-27b-192k:latest
@@ -50,7 +50,7 @@ jobs:
           git --version
           ollama --version
 
-      - name: Verify and warm Ollama OpenAI endpoint
+      - name: Compare Ollama no-thinking API paths
         shell: powershell
         run: |
           $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
@@ -60,25 +60,51 @@ jobs:
             throw "Required Ollama model '$env:ORCH_MODEL' is not installed"
           }
 
-          Write-Host '--- ollama ps before warmup ---'
+          Write-Host '--- ollama ps before diagnostics ---'
           ollama ps
 
-          $payload = @{
+          $openAiPayload = @{
             model = $env:ORCH_MODEL
             messages = @(@{ role = 'user'; content = 'Reply with only OK.' })
-            max_tokens = 8
+            max_tokens = 32
             stream = $false
-          } | ConvertTo-Json -Depth 6
+            reasoning_effort = 'none'
+          } | ConvertTo-Json -Depth 8
 
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $reply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/v1/chat/completions' `
-            -Method Post -ContentType 'application/json' -Body $payload -TimeoutSec 240
+          $openAiReply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/v1/chat/completions' `
+            -Method Post -ContentType 'application/json' -Body $openAiPayload -TimeoutSec 240
           $sw.Stop()
-          $content = [string]$reply.choices[0].message.content
-          Write-Host "Direct Ollama reply in $($sw.ElapsedMilliseconds)ms: $content"
-          if ([string]::IsNullOrWhiteSpace($content)) { throw 'Direct Ollama chat completion returned no content' }
+          $openAiContent = [string]$openAiReply.choices[0].message.content
+          $openAiReasoning = [string]$openAiReply.choices[0].message.reasoning_content
+          $openAiFinish = [string]$openAiReply.choices[0].finish_reason
+          Write-Host "OpenAI reasoning_effort=none elapsed=$($sw.ElapsedMilliseconds)ms finish=$openAiFinish content='$openAiContent' reasoningChars=$($openAiReasoning.Length)"
+          Write-Host "OpenAI usage: $($openAiReply.usage | ConvertTo-Json -Compress)"
 
-          Write-Host '--- ollama ps after warmup ---'
+          if ([string]::IsNullOrWhiteSpace($openAiContent)) {
+            throw "OpenAI no-thinking request returned empty content; reasoningChars=$($openAiReasoning.Length); finish=$openAiFinish"
+          }
+
+          $nativePayload = @{
+            model = $env:ORCH_MODEL
+            messages = @(@{ role = 'user'; content = 'Reply with only OK.' })
+            think = $false
+            stream = $false
+            options = @{ num_predict = 32 }
+          } | ConvertTo-Json -Depth 8
+
+          $sw.Restart()
+          $nativeReply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' `
+            -Method Post -ContentType 'application/json' -Body $nativePayload -TimeoutSec 240
+          $sw.Stop()
+          $nativeContent = [string]$nativeReply.message.content
+          $nativeThinking = [string]$nativeReply.message.thinking
+          Write-Host "Native think=false elapsed=$($sw.ElapsedMilliseconds)ms content='$nativeContent' thinkingChars=$($nativeThinking.Length) done_reason=$($nativeReply.done_reason)"
+          if ([string]::IsNullOrWhiteSpace($nativeContent)) {
+            throw "Native think=false request returned empty content; thinkingChars=$($nativeThinking.Length)"
+          }
+
+          Write-Host '--- ollama ps after diagnostics ---'
           ollama ps
 
       - name: Prepare latest orchestrator checkout
@@ -133,7 +159,6 @@ jobs:
                   break
                 }
               } catch {
-                # Keep polling while tsx/Cline modules initialize.
               }
             }
             if (-not $ready) { throw 'Orchestrator daemon did not become healthy' }
