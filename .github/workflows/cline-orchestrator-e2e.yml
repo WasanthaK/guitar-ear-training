@@ -50,7 +50,27 @@ jobs:
           $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
           $names = @($tags.models | ForEach-Object { $_.name })
           if ($names -notcontains $env:ORCH_MODEL) { throw "Missing model $env:ORCH_MODEL" }
-          Write-Host '--- ollama ps before Cline ---'
+          Write-Host '--- ollama ps before prewarm ---'
+          ollama ps
+
+      - name: Prewarm exact target model at 32K
+        shell: powershell
+        run: |
+          $payload = @{
+            model = $env:ORCH_MODEL
+            messages = @(@{ role = 'user'; content = 'Reply with only OK.' })
+            think = $false
+            stream = $false
+            keep_alive = '24h'
+            options = @{ num_ctx = 32768; num_predict = 8 }
+          } | ConvertTo-Json -Depth 8
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $reply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json' -Body $payload -TimeoutSec 240
+          $sw.Stop()
+          $content = [string]$reply.message.content
+          Write-Host "Prewarm elapsed=$($sw.ElapsedMilliseconds)ms content='$content' loadDuration=$($reply.load_duration) promptEvalDuration=$($reply.prompt_eval_duration) evalDuration=$($reply.eval_duration)"
+          if ([string]::IsNullOrWhiteSpace($content)) { throw 'Target-model prewarm returned empty content' }
+          Write-Host '--- ollama ps after prewarm ---'
           ollama ps
 
       - name: Prepare latest orchestrator checkout
@@ -95,6 +115,8 @@ jobs:
             }
             if (-not $ready) { throw 'Daemon did not become healthy' }
 
+            Write-Host '--- ollama ps immediately before Cline task ---'
+            ollama ps
             $body = @{ goal = 'Inspect ui/requestquote-ui/package.json and tell me only the React version. Do not modify anything.' } | ConvertTo-Json
             $task = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/run" -Method Post -ContentType 'application/json' -Body $body
             $taskId = $task.id
