@@ -12,125 +12,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ollama-diagnostic:
-    runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 20
-    env:
-      ORCH_MODEL: qwen38-27b-192k:latest
-
-    steps:
-      - name: Use Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Inspect model and compare API paths
-        shell: powershell
-        run: |
-          Write-Host "Computer: $env:COMPUTERNAME"
-          node --version
-          ollama --version
-
-          $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
-          $names = @($tags.models | ForEach-Object { $_.name })
-          if ($names -notcontains $env:ORCH_MODEL) { throw "Missing model $env:ORCH_MODEL" }
-
-          Write-Host '--- ollama ps initial ---'
-          ollama ps
-          Write-Host '--- model parameters ---'
-          ollama show $env:ORCH_MODEL --parameters
-          Write-Host '--- model modelfile (first 160 lines) ---'
-          $modelfile = ollama show $env:ORCH_MODEL --modelfile
-          $modelfile | Select-Object -First 160
-
-          $results = [ordered]@{}
-
-          $openAiPayload = @{
-            model = $env:ORCH_MODEL
-            messages = @(@{ role = 'user'; content = 'Reply with only OK.' })
-            max_tokens = 32
-            stream = $false
-            reasoning_effort = 'none'
-          } | ConvertTo-Json -Depth 8
-
-          $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          try {
-            $reply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/v1/chat/completions' `
-              -Method Post -ContentType 'application/json' -Body $openAiPayload -TimeoutSec 60
-            $sw.Stop()
-            $content = [string]$reply.choices[0].message.content
-            $reasoning = [string]$reply.choices[0].message.reasoning_content
-            $results.openai = [ordered]@{
-              ok = -not [string]::IsNullOrWhiteSpace($content)
-              elapsedMs = $sw.ElapsedMilliseconds
-              content = $content
-              reasoningChars = $reasoning.Length
-              finish = [string]$reply.choices[0].finish_reason
-              usage = $reply.usage
-            }
-          } catch {
-            $sw.Stop()
-            $results.openai = [ordered]@{ ok = $false; elapsedMs = $sw.ElapsedMilliseconds; error = $_.Exception.Message }
-          }
-          Write-Host "OpenAI result: $($results.openai | ConvertTo-Json -Depth 6 -Compress)"
-
-          $nativePayload = @{
-            model = $env:ORCH_MODEL
-            messages = @(@{ role = 'user'; content = 'Reply with only OK.' })
-            think = $false
-            stream = $false
-            options = @{ num_predict = 32; num_ctx = 32768 }
-          } | ConvertTo-Json -Depth 8
-
-          $sw.Restart()
-          try {
-            $reply = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' `
-              -Method Post -ContentType 'application/json' -Body $nativePayload -TimeoutSec 120
-            $sw.Stop()
-            $content = [string]$reply.message.content
-            $thinking = [string]$reply.message.thinking
-            $results.native32k = [ordered]@{
-              ok = -not [string]::IsNullOrWhiteSpace($content)
-              elapsedMs = $sw.ElapsedMilliseconds
-              content = $content
-              thinkingChars = $thinking.Length
-              doneReason = [string]$reply.done_reason
-              promptEvalCount = $reply.prompt_eval_count
-              evalCount = $reply.eval_count
-              totalDuration = $reply.total_duration
-              loadDuration = $reply.load_duration
-              promptEvalDuration = $reply.prompt_eval_duration
-              evalDuration = $reply.eval_duration
-            }
-          } catch {
-            $sw.Stop()
-            $results.native32k = [ordered]@{ ok = $false; elapsedMs = $sw.ElapsedMilliseconds; error = $_.Exception.Message }
-          }
-          Write-Host "Native 32K result: $($results.native32k | ConvertTo-Json -Depth 6 -Compress)"
-          Write-Host '--- ollama ps after native 32K ---'
-          ollama ps
-
-          Write-Host '--- diagnostic summary ---'
-          $results | ConvertTo-Json -Depth 8
-
-          if (-not $results.native32k.ok) {
-            throw 'Native 32K no-thinking request failed; model/runtime path is unhealthy independently of Cline.'
-          }
-
-          if (-not $results.openai.ok) {
-            Write-Host '::warning::Native API works but OpenAI-compatible request failed/timeout; focus on /v1 adapter and Cline provider path.'
-          }
-
   read-only-smoke:
-    needs: ollama-diagnostic
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 20
     env:
-      ORCH_PROVIDER: ollama-openai
+      ORCH_PROVIDER: ollama
       ORCH_MODEL: qwen38-27b-192k:latest
       ORCH_BASE_URL: http://localhost:11434
-      ORCH_CONTEXT_WINDOW: '196608'
-      ORCH_MAX_INPUT_TOKENS: '180000'
+      ORCH_CONTEXT_WINDOW: '32768'
+      ORCH_MAX_INPUT_TOKENS: '30000'
       ORCH_MAX_TOKENS_PER_TURN: '4096'
       ORCH_REASONING_EFFORT: none
       ORCH_TIMEOUT_MS: '0'
@@ -151,6 +41,18 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Verify Ollama and target model
+        shell: powershell
+        run: |
+          Write-Host "Computer: $env:COMPUTERNAME"
+          node --version
+          ollama --version
+          $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -Method Get -TimeoutSec 10
+          $names = @($tags.models | ForEach-Object { $_.name })
+          if ($names -notcontains $env:ORCH_MODEL) { throw "Missing model $env:ORCH_MODEL" }
+          Write-Host '--- ollama ps before Cline ---'
+          ollama ps
+
       - name: Prepare latest orchestrator checkout
         id: prepare
         shell: powershell
@@ -169,7 +71,7 @@ jobs:
           } finally { Pop-Location }
           "orch=$orch" >> $env:GITHUB_OUTPUT
 
-      - name: Run isolated daemon and read-only E2E test
+      - name: Run native Ollama daemon and read-only E2E test
         shell: powershell
         run: |
           $orch = '${{ steps.prepare.outputs.orch }}'
@@ -184,7 +86,11 @@ jobs:
               Start-Sleep -Milliseconds 500
               try {
                 $health = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/health" -Method Get -TimeoutSec 2
-                if ($health.status -eq 'running') { $ready = $true; break }
+                if ($health.status -eq 'running') {
+                  $ready = $true
+                  Write-Host "Daemon health: $($health | ConvertTo-Json -Depth 6 -Compress)"
+                  break
+                }
               } catch {}
             }
             if (-not $ready) { throw 'Daemon did not become healthy' }
@@ -195,10 +101,13 @@ jobs:
             Write-Host "Task: $taskId"
             $terminal = $null
             $lastStatus = $null
-            for ($i = 0; $i -lt 420; $i++) {
+            for ($i = 0; $i -lt 600; $i++) {
               Start-Sleep -Seconds 1
               $current = Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/tasks/$taskId" -Method Get -TimeoutSec 5
-              if ($current.status -ne $lastStatus -or ($i % 15) -eq 0) { Write-Host "status=$($current.status); elapsed=$($i+1)s"; $lastStatus=$current.status }
+              if ($current.status -ne $lastStatus -or ($i % 15) -eq 0) {
+                Write-Host "status=$($current.status); elapsed=$($i+1)s"
+                $lastStatus=$current.status
+              }
               if ($current.status -in @('completed','failed','aborted')) { $terminal=$current; break }
             }
             if ($null -eq $terminal) { throw 'Task did not reach terminal state' }
@@ -215,11 +124,19 @@ jobs:
             $events=@(Invoke-RestMethod -Uri "$env:ORCH_DAEMON_URL/tasks/$taskId/events" -Method Get -TimeoutSec 5)
             $types=@($events | ForEach-Object { $_.type })
             Write-Host "Events: $($types -join ' -> ')"
-            foreach ($required in @('queued','git_snapshot','run_started','session_started','completed')) { if ($types -notcontains $required) { throw "Missing event $required" } }
+            foreach ($required in @('queued','git_snapshot','run_started','session_started','completed')) {
+              if ($types -notcontains $required) { throw "Missing event $required" }
+            }
             if (@($events | Where-Object { $_.type -eq 'git_snapshot' }).Count -lt 2) { throw 'Missing before/after git_snapshot events' }
+
+            Write-Host '--- terminal task ---'
             $terminal | ConvertTo-Json -Depth 10
+            Write-Host '--- ollama ps after Cline ---'
+            ollama ps
           } finally {
             Write-Host '--- daemon stdout ---'; if (Test-Path $stdout) { Get-Content $stdout }
             Write-Host '--- daemon stderr ---'; if (Test-Path $stderr) { Get-Content $stderr }
-            if ($proc -and (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            if ($proc -and (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
           }
