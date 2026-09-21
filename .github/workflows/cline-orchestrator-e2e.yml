@@ -1,37 +1,30 @@
-name: Cline Orchestrator Local E2E
+name: Cline Orchestrator Local Diagnostic (Read-only)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/cline-orchestrator-e2e.yml
 
 concurrency:
-  group: cline-orchestrator-local-e2e
-  cancel-in-progress: true
+  group: cline-orchestrator-local-diagnostic
+  cancel-in-progress: false
 
 jobs:
-  safe-local-check:
+  read-only-local-diagnostic:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 5
     steps:
-      - name: Verify shared Ollama is idle before any E2E work
+      - name: Inspect shared Ollama runtime without modifying it
         shell: powershell
         run: |
           Write-Host "Computer: $env:COMPUTERNAME"
           ollama --version
 
+          Write-Host '--- ollama ps ---'
+          ollama ps
+
+          Write-Host '--- /api/ps ---'
           $runtime = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/ps' -Method Get -TimeoutSec 10
           $runtime | ConvertTo-Json -Depth 8
-          $models = @($runtime.models)
 
-          if ($models.Count -gt 0) {
-            Write-Host '::notice::SKIP: Ollama is currently in use. Shared-desktop E2E will not load, unload, stop, or kill any model process.'
-            Write-Host 'Resident models:'
-            $models | Select-Object name,model,context_length,size_vram,expires_at | Format-Table -AutoSize
-            exit 0
-          }
-
-          Write-Host 'Ollama is idle. No model process was modified by this workflow.'
-          Write-Host 'Full Cline/Ollama E2E is intentionally disabled here until we add an explicit idle-safe execution gate.'
+          Write-Host '--- Safety policy ---'
+          Write-Host 'READ-ONLY ONLY: this workflow must not load, unload, stop, restart, kill, prewarm, or reconfigure Ollama/Cline/model processes.'
+          Write-Host 'Full local E2E execution is disabled on this shared desktop unless explicitly authorized for an isolated/idle runtime.'
