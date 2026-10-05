@@ -1,0 +1,113 @@
+name: M12 distributed writer physical proof
+
+on:
+  push:
+    branches:
+      - m12-distributed-writer-proof
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 25
+    env:
+      ORCH_EXPECTED_COMMIT: 0550b22d101e744ee85cb116b1233ad6e2ab72bd
+      ORCH_M12X_ROOT: C:\Users\User\.cline-orchestrator\m12x
+      ORCH_LIVE_PROOF_OPT_IN: CONFIRMED_DISPOSABLE_ONLY
+      M12F_POSTGRES_URL: postgresql://postgres@127.0.0.1:55432/postgres
+    steps:
+      - name: Preflight authorized disposable proof host
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($command in @("git", "node", "npm", "docker")) {
+            if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+              throw "Required command is unavailable: $command"
+            }
+          }
+          docker info | Out-Null
+          $required = @(
+            "$env:ORCH_M12X_ROOT\tls\controller-localhost.key.pem",
+            "$env:ORCH_M12X_ROOT\tls\controller-localhost.cert.pem",
+            "$env:ORCH_M12X_ROOT\identity\target-ed25519.key.pem",
+            "$env:ORCH_M12X_ROOT\state\distributed-control\machine-registrations.json",
+            "$env:ORCH_M12X_ROOT\state\distributed-control\machine-auth-bindings.json"
+          )
+          foreach ($item in $required) {
+            if (-not (Test-Path -LiteralPath $item -PathType Leaf)) {
+              throw "Required M12X proof material is unavailable"
+            }
+          }
+          if (Get-NetTCPConnection -State Listen -LocalPort 8443 -ErrorAction SilentlyContinue) {
+            throw "TCP 8443 is already listening; refusing listener takeover"
+          }
+          if (Get-NetTCPConnection -State Listen -LocalPort 55432 -ErrorAction SilentlyContinue) {
+            throw "TCP 55432 is already listening; refusing PostgreSQL port takeover"
+          }
+
+      - name: Checkout exact green orchestrator proof commit
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = Join-Path $env:RUNNER_TEMP "cline-orchestrator-m12-writer-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $repo) {
+            throw "Disposable proof checkout already exists"
+          }
+          git clone --branch phase-1/bootstrap --single-branch https://github.com/WasanthaK/cline-orchestrator.git $repo
+          Set-Location $repo
+          git checkout --detach $env:ORCH_EXPECTED_COMMIT
+          $actual = (git rev-parse HEAD).Trim()
+          if ($actual -ne $env:ORCH_EXPECTED_COMMIT) {
+            throw "Proof checkout commit mismatch"
+          }
+          "ORCH_PROOF_REPO=$repo" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install proof dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location $env:ORCH_PROOF_REPO
+          npm install
+
+      - name: Start disposable loopback PostgreSQL fencing backend
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $container = "cline-orchestrator-m12-proof-$env:GITHUB_RUN_ID"
+          docker run --detach --rm --name $container -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55432:5432 postgres:16-alpine | Out-Null
+          "ORCH_PROOF_POSTGRES_CONTAINER=$container" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $ready = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            docker exec $container pg_isready -U postgres *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $ready = $true
+              break
+            }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $ready) {
+            throw "Disposable PostgreSQL fencing backend did not become ready"
+          }
+
+      - name: Run authorized M12 distributed writer proof
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location $env:ORCH_PROOF_REPO
+          npx tsx src/live-m12-distributed-writer-proof.ts
+
+      - name: Cleanup disposable proof runner resources
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          if ($env:ORCH_PROOF_POSTGRES_CONTAINER) {
+            docker rm -f $env:ORCH_PROOF_POSTGRES_CONTAINER *> $null
+          }
+          if ($env:ORCH_PROOF_REPO -and
+              $env:ORCH_PROOF_REPO.StartsWith($env:RUNNER_TEMP, [System.StringComparison]::OrdinalIgnoreCase) -and
+              (Split-Path -Leaf $env:ORCH_PROOF_REPO).StartsWith("cline-orchestrator-m12-writer-")) {
+            Remove-Item -LiteralPath $env:ORCH_PROOF_REPO -Recurse -Force -ErrorAction SilentlyContinue
+          }
