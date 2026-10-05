@@ -57,8 +57,11 @@ jobs:
           }
           git clone --branch phase-1/bootstrap --single-branch https://github.com/WasanthaK/cline-orchestrator.git $repo
           Set-Location $repo
-          git checkout --detach $env:ORCH_EXPECTED_COMMIT
+          $branch = (git rev-parse --abbrev-ref HEAD).Trim()
           $actual = (git rev-parse HEAD).Trim()
+          if ($branch -ne "phase-1/bootstrap") {
+            throw "Proof checkout is not on canonical branch"
+          }
           if ($actual -ne $env:ORCH_EXPECTED_COMMIT) {
             throw "Proof checkout commit mismatch"
           }
@@ -70,6 +73,13 @@ jobs:
           $ErrorActionPreference = "Stop"
           Set-Location $env:ORCH_PROOF_REPO
           npm install
+
+      - name: Run read-only Cline provider preflight
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location $env:ORCH_PROOF_REPO
+          npx tsx src/cr3-preflight.ts
 
       - name: Start disposable loopback PostgreSQL fencing backend
         shell: powershell
