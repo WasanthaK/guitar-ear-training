@@ -72,7 +72,26 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Set-Location $env:ORCH_PROOF_REPO
-          npm install
+          npm ci
+
+      - name: Read-only local provider diagnostic
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $listeners = Get-NetTCPConnection -State Listen -LocalPort 11434 -ErrorAction SilentlyContinue
+          if ($listeners) {
+            Write-Host "OLLAMA_PORT_11434_LISTENING=true"
+            $listeners | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize
+          } else {
+            Write-Host "OLLAMA_PORT_11434_LISTENING=false"
+          }
+          $ollama = Get-Process -Name "ollama*" -ErrorAction SilentlyContinue
+          if ($ollama) {
+            Write-Host "OLLAMA_PROCESS_PRESENT=true"
+            $ollama | Select-Object ProcessName,Id | Format-Table -AutoSize
+          } else {
+            Write-Host "OLLAMA_PROCESS_PRESENT=false"
+          }
 
       - name: Run read-only Cline provider preflight
         shell: powershell
