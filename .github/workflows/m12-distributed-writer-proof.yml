@@ -17,6 +17,9 @@ jobs:
       ORCH_M12X_ROOT: C:\Users\User\.cline-orchestrator\m12x
       ORCH_LIVE_PROOF_OPT_IN: CONFIRMED_DISPOSABLE_ONLY
       M12F_POSTGRES_URL: postgresql://postgres@127.0.0.1:55432/postgres
+      ORCH_PROVIDER: ollama-openai
+      ORCH_BASE_URL: http://127.0.0.1:8080
+      ORCH_MODEL: qwen38-27b-192k
     steps:
       - name: Preflight authorized disposable proof host
         shell: powershell
@@ -78,19 +81,19 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $listeners = Get-NetTCPConnection -State Listen -LocalPort 11434 -ErrorAction SilentlyContinue
+          $listeners = Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue
           if ($listeners) {
-            Write-Host "OLLAMA_PORT_11434_LISTENING=true"
+            Write-Host "LLAMA_CPP_PORT_8080_LISTENING=true"
             $listeners | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table -AutoSize
           } else {
-            Write-Host "OLLAMA_PORT_11434_LISTENING=false"
+            Write-Host "LLAMA_CPP_PORT_8080_LISTENING=false"
           }
-          $ollama = Get-Process -Name "ollama*" -ErrorAction SilentlyContinue
+          $ollama = Get-Process -Name "llama-server*" -ErrorAction SilentlyContinue
           if ($ollama) {
-            Write-Host "OLLAMA_PROCESS_PRESENT=true"
+            Write-Host "LLAMA_CPP_PROCESS_PRESENT=true"
             $ollama | Select-Object ProcessName,Id | Format-Table -AutoSize
           } else {
-            Write-Host "OLLAMA_PROCESS_PRESENT=false"
+            Write-Host "LLAMA_CPP_PROCESS_PRESENT=false"
           }
 
       - name: Run read-only Cline provider preflight
