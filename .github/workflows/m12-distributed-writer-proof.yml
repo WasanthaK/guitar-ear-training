@@ -13,7 +13,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 25
     env:
-      ORCH_EXPECTED_COMMIT: c1cf616c1a12dba6eea49a56d71daedd56cbf4f4
+      ORCH_EXPECTED_COMMIT: 50fa220af5c18af1582118cd1f865c845ecbdb6b
       ORCH_M12X_ROOT: C:\Users\User\.cline-orchestrator\m12x
       ORCH_LIVE_PROOF_OPT_IN: CONFIRMED_DISPOSABLE_ONLY
       M12F_POSTGRES_URL: postgresql://postgres@127.0.0.1:55432/postgres
