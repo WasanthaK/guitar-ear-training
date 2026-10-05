@@ -72,7 +72,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Set-Location $env:ORCH_PROOF_REPO
-          npm ci
+          npm install --package-lock=false
 
       - name: Read-only local provider diagnostic
         shell: powershell
