@@ -13,7 +13,7 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 25
     env:
-      ORCH_EXPECTED_COMMIT: 50fa220af5c18af1582118cd1f865c845ecbdb6b
+      ORCH_EXPECTED_COMMIT: ff2c1f7a2f8d8cbfe6080222fd6024eeae168938
       ORCH_M12X_ROOT: C:\Users\User\.cline-orchestrator\m12x
       ORCH_LIVE_PROOF_OPT_IN: CONFIRMED_DISPOSABLE_ONLY
       M12F_POSTGRES_URL: postgresql://postgres@127.0.0.1:55432/postgres
@@ -123,12 +123,32 @@ jobs:
             throw "Disposable PostgreSQL fencing backend did not become ready"
           }
 
-      - name: Run authorized M12 distributed writer proof
+      - name: Run authorized M12Z-I recovery prepare stage
         shell: powershell
+        env:
+          ORCH_M12Z_I_STAGE: prepare
         run: |
           $ErrorActionPreference = "Stop"
           Set-Location $env:ORCH_PROOF_REPO
-          npx tsx src/live-m12-distributed-writer-proof.ts
+          npx tsx src/live-m12-recovery-proof.ts
+
+      - name: Prove process boundary before recovery
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "M12Z-I_STAGE_BOUNDARY=new-node-process"
+          if (Get-NetTCPConnection -State Listen -LocalPort 8443 -ErrorAction SilentlyContinue) {
+            throw "Recovery proof unexpectedly opened TCP 8443"
+          }
+
+      - name: Run authorized M12Z-I recovery stage
+        shell: powershell
+        env:
+          ORCH_M12Z_I_STAGE: recover
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location $env:ORCH_PROOF_REPO
+          npx tsx src/live-m12-recovery-proof.ts
 
       - name: Cleanup disposable proof runner resources
         if: always()
