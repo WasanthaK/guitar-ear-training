@@ -2,9 +2,6 @@ name: Cache GuitarSet Audio
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_CACHE_PREP
 
 jobs:
   cache:

@@ -15,9 +15,6 @@ on:
         description: DataLoader workers
         required: true
         default: '4'
-  push:
-    paths:
-      - RUN_TRAIN_OPTIMIZED
 
 concurrency:
   group: guitar-ear-training-optimized

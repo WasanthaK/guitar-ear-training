@@ -2,10 +2,6 @@ name: Start Product Backend
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_START_PRODUCT_BACKEND
-      - .github/workflows/start-product-backend.yml
 
 jobs:
   start-backend:

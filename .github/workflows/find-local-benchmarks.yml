@@ -2,9 +2,6 @@ name: Find Local Guitar Ear Benchmarks
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_FIND_BENCHMARKS
 
 jobs:
   find:

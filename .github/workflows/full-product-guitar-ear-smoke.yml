@@ -2,9 +2,6 @@ name: Full Product Guitar Ear Smoke
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_FULL_PRODUCT_GUITAR_EAR_SMOKE
 
 jobs:
   smoke:

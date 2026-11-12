@@ -1,9 +1,6 @@
 name: Sync Browser ONNX to Product
 
 on:
-  push:
-    paths:
-      - '.github/workflows/sync-browser-onnx-to-product.yml'
   workflow_dispatch:
 
 permissions:

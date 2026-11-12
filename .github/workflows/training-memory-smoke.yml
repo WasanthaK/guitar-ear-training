@@ -2,9 +2,6 @@ name: Guitar Ear Training Memory Smoke
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_TRAIN_MEMORY_SMOKE
 
 jobs:
   smoke:

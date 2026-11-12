@@ -2,9 +2,6 @@ name: Smoke Product Guitar Ear Integration
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_SMOKE_PRODUCT_GUITAR_EAR
 
 jobs:
   smoke:

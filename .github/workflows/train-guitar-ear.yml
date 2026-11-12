@@ -15,9 +15,6 @@ on:
         description: Audio crop length in seconds
         required: true
         default: '3.0'
-  push:
-    paths:
-      - RUN_TRAIN_FULL
 
 concurrency:
   group: guitar-ear-training

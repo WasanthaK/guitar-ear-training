@@ -2,9 +2,6 @@ name: Analyze GuitarSet Attack Labels
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_ANALYZE_LABELS
 
 jobs:
   analyze:

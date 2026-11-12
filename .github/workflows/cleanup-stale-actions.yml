@@ -1,9 +1,6 @@
 name: Cleanup stale Actions
 
 on:
-  push:
-    paths:
-      - '.github/workflows/cleanup-stale-actions.yml'
   workflow_dispatch:
 
 permissions:

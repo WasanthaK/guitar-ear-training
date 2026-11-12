@@ -1,1 +1,0 @@
-Measure held-out NSynth-only score distributions and ROC/AUC for the clean Phase 2b checkpoint to distinguish threshold calibration failure from representation failure.

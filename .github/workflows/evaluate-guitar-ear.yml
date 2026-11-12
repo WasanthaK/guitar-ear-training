@@ -2,9 +2,6 @@ name: Evaluate Guitar Ear Held-Out Test
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_EVAL
 
 jobs:
   evaluate:

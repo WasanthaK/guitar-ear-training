@@ -2,9 +2,6 @@ name: Serve Product Backend
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/serve-product-backend.yml
 
 jobs:
   serve-backend:

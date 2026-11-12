@@ -2,9 +2,6 @@ name: Probe Product Backend Environment
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_PROBE_PRODUCT_BACKEND
 
 jobs:
   probe:

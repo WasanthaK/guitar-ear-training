@@ -1,1 +1,0 @@
-Run the first clean 5-epoch Phase 2b fine-tune from the validated Phase 1 checkpoint using instrument-disjoint NSynth guitar/non-guitar data and masked attack supervision.

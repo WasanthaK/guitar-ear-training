@@ -2,10 +2,6 @@ name: Browser Phase2d Gap Analysis
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/browser-gap-analysis.yml'
-      - 'RUN_BROWSER_GAP_ANALYSIS'
 
 permissions:
   contents: write

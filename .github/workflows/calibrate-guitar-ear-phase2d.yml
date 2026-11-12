@@ -2,9 +2,6 @@ name: Calibrate Guitar Ear Phase 2d
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_CALIBRATE_PHASE2D
 
 jobs:
   calibrate:

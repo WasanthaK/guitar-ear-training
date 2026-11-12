@@ -2,9 +2,6 @@ name: Evaluate Guitar Ear Phase 2c
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_EVAL_PHASE2C
 
 jobs:
   evaluate:
