@@ -2,9 +2,6 @@ name: Install Python 3.11 For Product Backend
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_INSTALL_PY311
 
 jobs:
   install:

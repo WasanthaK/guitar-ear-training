@@ -2,9 +2,6 @@ name: Evaluate NSynth Same-Domain Guitar Challenge
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_NSYNTH_SAME_DOMAIN
 
 jobs:
   evaluate:

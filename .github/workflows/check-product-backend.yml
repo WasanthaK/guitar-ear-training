@@ -2,9 +2,6 @@ name: Check Product Backend
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/check-product-backend.yml
 
 jobs:
   check-backend:

@@ -1,1 +1,0 @@
-Verify adaptive shared-GPU batch selection against the completed epoch-120 checkpoint; no additional training expected.

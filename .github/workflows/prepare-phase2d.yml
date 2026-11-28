@@ -2,9 +2,6 @@ name: Prepare Guitar Ear Phase 2d BabySlakh
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_PREPARE_PHASE2D
 
 concurrency:
   group: guitar-ear-prepare-phase2d

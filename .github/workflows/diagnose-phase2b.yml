@@ -2,9 +2,6 @@ name: Diagnose Guitar Ear Phase 2b Scores
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_DIAGNOSE_PHASE2B
 
 jobs:
   diagnose:

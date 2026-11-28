@@ -2,10 +2,6 @@ name: Export Guitar Ear ONNX
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'guitar_ear/export_onnx_core.py'
-      - '.github/workflows/export-guitar-ear-onnx.yml'
 
 permissions:
   contents: read

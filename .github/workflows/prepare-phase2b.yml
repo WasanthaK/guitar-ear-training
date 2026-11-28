@@ -2,9 +2,6 @@ name: Prepare Guitar Ear Phase 2b Manifest
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_PREPARE_PHASE2B
 
 jobs:
   prepare:

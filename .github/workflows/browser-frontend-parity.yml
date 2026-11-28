@@ -1,9 +1,6 @@
 name: Browser Guitar Ear Frontend Parity
 
 on:
-  push:
-    paths:
-      - '.github/workflows/browser-frontend-parity.yml'
   workflow_dispatch:
 
 permissions:

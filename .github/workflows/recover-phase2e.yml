@@ -2,9 +2,6 @@ name: Recover Guitar Ear Phase-2e artifacts
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - ".github/workflows/recover-phase2e.yml"
 
 permissions:
   contents: read

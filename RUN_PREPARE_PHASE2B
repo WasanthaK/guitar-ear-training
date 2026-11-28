@@ -1,1 +1,0 @@
-Rebuild Phase 2b using a deterministic family-stratified instrument-identity split across the combined NSynth valid+test archives. Keep every instrument in exactly one product split and preserve presence-only supervision for NSynth guitar positives.

@@ -2,9 +2,6 @@ name: Prepare Guitar Ear Phase 2c Paired Mixes
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_PREPARE_PHASE2C
 
 jobs:
   prepare:

@@ -2,9 +2,6 @@ name: Prepare NSynth Phase 2 Negatives
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - RUN_PREPARE_NSYNTH
 
 jobs:
   prepare:

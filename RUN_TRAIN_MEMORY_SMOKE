@@ -1,1 +1,0 @@
-Run a 3-step batch-32 forward/backward smoke test while other GPU workloads remain active.
