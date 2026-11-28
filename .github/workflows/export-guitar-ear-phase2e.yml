@@ -1,0 +1,66 @@
+name: Export Guitar Ear Phase 2e ONNX
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: guitar-ear-phase2e-export
+  cancel-in-progress: true
+
+jobs:
+  export:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify selected checkpoint and ONNX tooling
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $checkpoint = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-seed29.best.pt"
+          if (-not (Test-Path $checkpoint)) { throw "Missing validation-selected seed29 checkpoint" }
+          & $python -c "import torch; print('torch',torch.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw "Python environment unavailable" }
+          & $python -c "import onnx, onnxruntime; print('ONNX tooling OK')"
+          if ($LASTEXITCODE -ne 0) {
+            & $python -m pip install onnx onnxruntime onnxscript
+            if ($LASTEXITCODE -ne 0) { throw "Could not install ONNX tooling" }
+          }
+
+      - name: Export and verify Phase 2e ONNX
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\onnx-artifact" | Out-Null
+          Push-Location guitar_ear
+          try {
+            & $python export_onnx_phase2e.py `
+              --checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-seed29.best.pt" `
+              --output "$env:GITHUB_WORKSPACE\onnx-artifact\guitar-ear-v0.2e-rhythm-core.onnx" `
+              --calibration-output "$env:GITHUB_WORKSPACE\onnx-artifact\guitar-ear-v0.2e-rhythm-calibration.json"
+            if ($LASTEXITCODE -ne 0) { throw "Phase 2e ONNX export/parity failed" }
+          } finally { Pop-Location }
+
+      - name: Validate browser contract
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          $model = "$env:GITHUB_WORKSPACE\onnx-artifact\guitar-ear-v0.2e-rhythm-core.onnx"
+          & $python -c "import onnx,sys; m=onnx.load(sys.argv[1]); assert [x.name for x in m.graph.input]==['log_mel','rhythm']; assert [x.name for x in m.graph.output]==['presence_logits','attack_logits']; print('PHASE2E_BROWSER_CONTRACT_OK')" $model
+          if ($LASTEXITCODE -ne 0) { throw "ONNX browser contract validation failed" }
+
+      - name: Upload Phase 2e browser artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2e-rhythm-browser-onnx
+          path: onnx-artifact/
+          if-no-files-found: error
+          retention-days: 90
