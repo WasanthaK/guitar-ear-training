@@ -1,0 +1,8 @@
+# eval-v1 scorer and set builder (docs/EVALUATION.md 8.2).
+# mir_eval is pinned exactly; pin numpy/scipy to the versions recorded by the first
+# baseline (S3-04) once it exists. jams is optional: build_eval_sets.py reads JAMS as JSON.
+mir_eval==0.8.2
+numpy>=1.26
+scipy>=1.11
+jams>=0.3.4
+pytest>=8

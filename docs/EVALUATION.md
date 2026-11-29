@@ -385,6 +385,7 @@ All must hold, else `compare` prints `NOT COMPARABLE: <reason>` and exits 1:
 4. Same `cli_benchmark_mode` (`node-cli-v1`). Node-CLI numbers are never compared with Chrome-extension numbers (different resampler).
 5. Same Node major and `npm_packages`, unless the package change is the thing being tested (say so in the label).
 6. Exactly one intended difference (model, product commit, or CLI flag), named in both labels.
+7. Both scored by `mir_eval` (`provenance.matcher == "mir_eval"`); a run scored by the numpy fallback matcher (`EVAL_ALLOW_FALLBACK_MATCHER=1`, for tests without mir_eval only) is never comparable.
 
 ### 8.4 Claims
 1. "B is better than A" on a set requires the paired bootstrap 95 % CI of Δ (clip-mean `final` F1, same `idx` matrix as 4.4) to lie entirely above 0. Otherwise report "no detectable difference".

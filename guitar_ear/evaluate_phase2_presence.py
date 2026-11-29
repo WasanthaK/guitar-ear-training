@@ -41,7 +41,7 @@ def collect_split(
     batch_size: int,
     segment_seconds: float,
 ) -> dict:
-    items = load_manifest(manifest, split)
+    items = load_manifest(manifest, split, allow_test=True)  # evaluation script (EVALUATION.md 1.3)
     if not items:
         raise ValueError(f'No rows for split={split}')
 
