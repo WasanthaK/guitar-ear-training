@@ -52,7 +52,8 @@ MAX_SPAN = 4
 MAX_FRET = 24
 BOOT_RESAMPLES = 1000
 BOOT_SEED = 20261129
-N_DECIMALS = 7  # mir_eval.transcription.N_DECIMALS
+N_DECIMALS = 4  # mir_eval.transcription.N_DECIMALS in 0.8.2 (confirmed in CI); used only by the fallback matcher
+GROUP_ROUND_DECIMALS = 7  # rounding for onset-group windows (playable check); independent of mir_eval
 
 CONFIG = {
     'onset_tolerance_s': ONSET_TOLERANCE, 'pitch_tolerance_cents': PITCH_TOLERANCE,
@@ -250,7 +251,7 @@ def playable_flags(notes: list[dict]) -> list[bool]:
     first = 0.0
     for i in order:
         start = float(notes[i]['start'])
-        if groups and round(start - first, N_DECIMALS) <= GROUP_WINDOW:
+        if groups and round(start - first, GROUP_ROUND_DECIMALS) <= GROUP_WINDOW:
             groups[-1].append(i)
         else:
             groups.append([i])
