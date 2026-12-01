@@ -4,7 +4,7 @@ spec=importlib.util.spec_from_file_location('st','guitar_ear/score_transcription
 src=open('guitar_ear/test_eval_scoring.py').read()
 fn=src[src.index('def _random_case'):src.index('def test_fallback_matcher_parity')]
 ns={'np':np,'st':st}; exec(fn, ns)
-print('numpy',np.__version__,'py',sys.version.split()[0],'mir_eval',mir_eval.__version__)
+print('NDEC', t.N_DECIMALS); print('numpy',np.__version__,'py',sys.version.split()[0],'mir_eval',mir_eval.__version__)
 rng=np.random.default_rng(7)
 for case in range(300):
     args=ns['_random_case'](rng,int(rng.integers(1,25)),int(rng.integers(1,25)))
