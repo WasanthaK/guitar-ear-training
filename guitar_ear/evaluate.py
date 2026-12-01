@@ -206,7 +206,7 @@ def evaluate_split(
     event_tolerance_seconds: float = 0.05,
     min_peak_distance_seconds: float = 0.05,
 ) -> dict:
-    items = load_manifest(manifest, split)
+    items = load_manifest(manifest, split, allow_test=True)  # evaluation script (EVALUATION.md 1.3)
     if not items:
         raise ValueError(f'No manifest items for split={split!r}')
 

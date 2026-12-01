@@ -24,7 +24,14 @@ class ManifestItem:
     attack_supervised: bool | None = None
 
 
-def load_manifest(path: str | Path, split: str) -> list[ManifestItem]:
+def load_manifest(path: str | Path, split: str, allow_test: bool = False) -> list[ManifestItem]:
+    # Held-out rule (docs/EVALUATION.md 1.3): the player-05 'test' split is
+    # never loaded for training/tuning. Only evaluation code passes allow_test.
+    if split == 'test' and not allow_test:
+        raise ValueError(
+            "load_manifest: split 'test' is held out (docs/EVALUATION.md 1.3); "
+            'pass allow_test=True only from evaluation scripts'
+        )
     items: list[ManifestItem] = []
     allowed = {field.name for field in fields(ManifestItem)}
     with open(path, 'r', encoding='utf-8') as handle:

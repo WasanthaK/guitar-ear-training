@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-import jams
+# jams is imported lazily in note_attacks() so build_eval_sets.py can import this module.
 
 
 KNOWN_BAD_TIMINGS = {
@@ -37,6 +37,8 @@ def find_audio(audio_root: Path, stem: str) -> Path:
 
 
 def note_attacks(jam_path: Path) -> list[float]:
+    import jams
+
     jam = jams.load(str(jam_path))
     annotations = jam.search(namespace='note_midi')
     if not annotations:
