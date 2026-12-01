@@ -10,6 +10,16 @@ name: Eval Baseline (hosted)
 #   score        merge shards, score with mir_eval (7 step 3), stage diagnostics, print, upload
 #
 # Audio never leaves a runner: artifacts hold JSON and logs only (checked before every upload).
+#
+# separate=htdemucs_6s (docs/SEPARATION_OPTIONS.md 7, experiment EXP-02): each shard job also
+# installs CPU torch + Demucs, separates its own planned clips (clean ones too, as a control) into
+# a scratch WAV root on the runner and runs the CLI on the guitar stem (run-shard --wav-root);
+# references, manifest and scoring are unchanged. Up to 12 shards. The score job also prints the
+# run side by side with the committed baseline and the 7 step 9 decision rule.
+# RESEARCH ONLY (SEPARATION_OPTIONS.md 8): the Demucs weights are downloaded at runtime from Meta's
+# host into the runner's torch hub cache (actions/cache, repo-scoped); they are never committed, never
+# uploaded as an artifact and must not ship in the product. Weight licensing is an open question (8).
+# separate=none (default) runs exactly the baseline workflow as before.
 on:
   workflow_dispatch:
     inputs:
@@ -30,6 +40,11 @@ on:
         description: 'Empty = all 60 stems. N = N clean stems spread over styles (and the same stems in each mix): smoke run'
         type: string
         default: ''
+      separate:
+        description: 'none = baseline. htdemucs_6s = run the CLI on the Demucs guitar stem (research only, SEPARATION_OPTIONS.md 7-8); label must name htdemucs6s'
+        type: choice
+        options: [none, htdemucs_6s]
+        default: none
 
 permissions:
   contents: read
@@ -48,6 +63,12 @@ env:
   BABYSLAKH_ZENODO: '4603844'
   DATASET_CACHE_KEY: eval-datasets-guitarset-zenodo3371780-babyslakh-zenodo4603844-v1
   PYTHONUNBUFFERED: '1'
+  # separate=htdemucs_6s only (pinned; recorded in hosted.json `separation`, SEPARATION_OPTIONS.md 7)
+  DEMUCS_VERSION: '4.0.1'
+  TORCH_VERSION: '2.5.1'
+  SOUNDFILE_VERSION: '0.12.1'
+  SEPARATION_MAX_SHARDS: '12'
+  BASELINE_DIR: docs/benchmarks/2026-12-01-baseline-phase2d-hosted
 
 jobs:
   prepare:
@@ -66,6 +87,7 @@ jobs:
           LABEL: ${{ inputs.label }}
           MAX_CLIPS: ${{ inputs.max_clips }}
           SETS: ${{ inputs.sets }}
+          SEPARATE: ${{ inputs.separate }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           if ! [[ "$LABEL" =~ ^[a-z0-9-]+$ ]]; then fail "label must match [a-z0-9-]+, got '$LABEL'"; fi
@@ -74,9 +96,14 @@ jobs:
           if [[ "$LABEL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}- ]]; then fail "give the label without a date; the run date is prefixed"; fi
           if ! [[ "$MAX_CLIPS" =~ ^[0-9]*$ ]]; then fail "max_clips must be empty or a number, got '$MAX_CLIPS'"; fi
           if [[ "$SETS" != clean && "$SETS" != clean+mixed ]]; then fail "sets must be clean or clean+mixed"; fi
+          if [[ "$SEPARATE" != none && "$SEPARATE" != htdemucs_6s ]]; then fail "separate must be none or htdemucs_6s"; fi
+          if [[ "$SEPARATE" == htdemucs_6s && "$LABEL" != *htdemucs6s* ]]; then
+            fail "separate=htdemucs_6s: the label must name the difference (htdemucs6s, EVALUATION.md 8.3.6), got '$LABEL'"
+          fi
           echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
           echo "label=$LABEL" >> "$GITHUB_OUTPUT"
           echo "sets=$SETS label=$LABEL max_clips='${MAX_CLIPS}' runner=${RUNNER_ENVIRONMENT:-unknown} nproc=$(nproc)"
+          if [[ "$SEPARATE" != none ]]; then echo "separate=$SEPARATE (research only)"; fi
 
       - name: Checkout training repo
         uses: actions/checkout@v5
@@ -166,10 +193,14 @@ jobs:
         env:
           SETS: ${{ inputs.sets }}
           MAX_CLIPS: ${{ inputs.max_clips }}
+          SEPARATE: ${{ inputs.separate }}
         run: |
           d="$HOME/eval-data"
+          # Demucs on CPU roughly doubles each clip's cost: up to 12 shards then, 6 (default) otherwise.
+          SHARD_ARGS=()
+          if [[ "$SEPARATE" != none ]]; then SHARD_ARGS=(--max-shards "$SEPARATION_MAX_SHARDS"); fi
           python guitar_ear/eval_hosted.py plan --manifest "$d/eval-v1/manifest.json" --sets "$SETS" \
-            --max-clips "$MAX_CLIPS" --out "$d/plan" | tee "$RUNNER_TEMP/plan.log"
+            --max-clips "$MAX_CLIPS" --out "$d/plan" "${SHARD_ARGS[@]}" | tee "$RUNNER_TEMP/plan.log"
           echo "shards=$(grep '^shard_indices=' "$RUNNER_TEMP/plan.log" | cut -d= -f2-)" >> "$GITHUB_OUTPUT"
 
       - name: Stage set JSON (manifest, refs, notes_in, plan; no audio)
@@ -253,13 +284,84 @@ jobs:
           name: eval-sets-json
           path: ${{ runner.temp }}/sets-json
 
+      # ---- separate=htdemucs_6s only. RESEARCH ONLY (SEPARATION_OPTIONS.md 8): must not ship. ----
+      # Weights come from Meta's host at runtime into the torch hub dir; actions/cache keeps them in
+      # this repo's Actions cache only (never committed, never in an artifact).
+      - name: Cache Demucs weights (torch hub dir)
+        if: inputs.separate == 'htdemucs_6s'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/torch/hub/checkpoints
+          key: demucs-weights-${{ inputs.separate }}-demucs${{ env.DEMUCS_VERSION }}-v1
+
+      - name: Install CPU torch and Demucs in a separate venv (eval env untouched)
+        if: inputs.separate == 'htdemucs_6s'
+        env:
+          SEPARATE: ${{ inputs.separate }}
+        run: |
+          export TORCH_HOME="$HOME/.cache/torch"
+          SECONDS=0
+          python -m venv "$RUNNER_TEMP/demucs-venv"
+          v="$RUNNER_TEMP/demucs-venv/bin"
+          "$v/python" -m pip install -q --upgrade pip
+          "$v/python" -m pip install -q "torch==$TORCH_VERSION" "torchaudio==$TORCH_VERSION" \
+            --index-url https://download.pytorch.org/whl/cpu
+          "$v/python" -m pip install -q "demucs==$DEMUCS_VERSION" "soundfile==$SOUNDFILE_VERSION"
+          echo "install_seconds=$SECONDS"
+          "$v/demucs" --help > /dev/null
+          SECONDS=0
+          # Load the model once: downloads the weights on a cache miss, and records what was loaded.
+          "$v/python" - "$SEPARATE" "$RUNNER_TEMP/demucs-env.json" <<'PY'
+          import hashlib, json, os, platform, sys
+          from importlib.metadata import version
+          from pathlib import Path
+          import torch
+          from demucs.pretrained import get_model
+          model_name, out = sys.argv[1], sys.argv[2]
+          model = get_model(model_name)
+          sources = list(getattr(model, 'sources', None) or model.models[0].sources)
+          assert 'guitar' in sources, f'{model_name} has no guitar stem: {sources}'
+          ckpt = Path(torch.hub.get_dir()) / 'checkpoints'
+          weights = {p.name: {'bytes': p.stat().st_size, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
+                     for p in sorted(ckpt.glob('*')) if p.is_file()}
+          env = {'demucs': version('demucs'), 'torch': torch.__version__, 'torchaudio': version('torchaudio'),
+                 'soundfile': version('soundfile'), 'demucs_python': platform.python_version(),
+                 'torch_threads': torch.get_num_threads(), 'sources': sources, 'weights': weights,
+                 'weights_source': 'downloaded at runtime by demucs.pretrained from Meta (research only)'}
+          assert env['demucs'] == os.environ['DEMUCS_VERSION'], env['demucs']
+          assert '+cpu' in env['torch'], f"not the CPU wheel: {env['torch']}"
+          Path(out).write_text(json.dumps(env, indent=2) + '\n', encoding='utf-8')
+          print(json.dumps(env, indent=2))
+          PY
+          echo "model_load_seconds=$SECONDS"
+
+      - name: Separate this shard's clips (mono -> stereo 44.1 kHz -> htdemucs_6s guitar -> mono pcm_s16le)
+        if: inputs.separate == 'htdemucs_6s'
+        env:
+          SHARD: ${{ matrix.shard }}
+          SEPARATE: ${{ inputs.separate }}
+        run: |
+          export TORCH_HOME="$HOME/.cache/torch"
+          o="$RUNNER_TEMP/eval-out"
+          # Audio stays in $RUNNER_TEMP/sepwav on this runner (outside eval-out, never uploaded).
+          python guitar_ear/eval_hosted.py separate-shard --plan "$RUNNER_TEMP/sets-json/plan/plan.json" \
+            --shard "$SHARD" --sets-dir "$HOME/eval-data/eval-v1" --out-root "$RUNNER_TEMP/sepwav" \
+            --work "$RUNNER_TEMP/demucs-work" --hosted "$o/hosted" --model "$SEPARATE" \
+            --demucs "$RUNNER_TEMP/demucs-venv/bin/demucs" --env-json "$RUNNER_TEMP/demucs-env.json"
+          echo "separated WAVs: $(find "$RUNNER_TEMP/sepwav" -name '*.wav' | wc -l)"
+      # ---- end separate=htdemucs_6s ----
+
       - name: Run the product CLI on this shard (EVALUATION.md 7 step 2)
         env:
           SHARD: ${{ matrix.shard }}
+          SEPARATE: ${{ inputs.separate }}
         run: |
           o="$RUNNER_TEMP/eval-out"
+          WAV_ARGS=()
+          if [[ "$SEPARATE" != none ]]; then WAV_ARGS=(--wav-root "$RUNNER_TEMP/sepwav"); fi
           python guitar_ear/eval_hosted.py run-shard --plan "$RUNNER_TEMP/sets-json/plan/plan.json" --shard "$SHARD" \
-            --sets-dir "$HOME/eval-data/eval-v1" --runs "$o/runs" --hosted "$o/hosted" --product-repo product
+            --sets-dir "$HOME/eval-data/eval-v1" --runs "$o/runs" --hosted "$o/hosted" --product-repo product \
+            "${WAV_ARGS[@]}"
 
       - name: Check no audio is staged
         if: always()
@@ -332,18 +434,28 @@ jobs:
           IN_LABEL: ${{ needs.prepare.outputs.label }}
           IN_PRODUCT_REF: ${{ inputs.product_ref }}
           IN_MAX_CLIPS: ${{ inputs.max_clips }}
+          IN_SEPARATE: ${{ inputs.separate }}
           PRODUCT_SHA: ${{ needs.prepare.outputs.product_sha }}
           SHARD_RESULT: ${{ needs.shard.result }}
         run: |
           s="$RUNNER_TEMP/sets-json"; o="$RUNNER_TEMP/eval-out"
           mkdir -p "$o/runs" "$o/hosted"
-          EXTRA=$(python -c 'import json, os; e = os.environ; print(json.dumps({
+          # separate=none adds no keys, so hosted.json stays as before for baseline runs.
+          EXTRA=$(python -c 'import json, os; e = os.environ; x = {
               "workflow_run_id": e["GITHUB_RUN_ID"], "workflow_run_attempt": e["GITHUB_RUN_ATTEMPT"],
               "inputs": {"sets": e["IN_SETS"], "label": e["IN_LABEL"], "product_ref": e["IN_PRODUCT_REF"],
                          "max_clips": e["IN_MAX_CLIPS"]},
-              "product_sha_resolved": e["PRODUCT_SHA"], "shard_job_result": e["SHARD_RESULT"]}))')
+              "product_sha_resolved": e["PRODUCT_SHA"], "shard_job_result": e["SHARD_RESULT"]}
+          if e["IN_SEPARATE"] != "none":
+              x["inputs"]["separate"] = e["IN_SEPARATE"]
+              x["separation_requested"] = {"separate": e["IN_SEPARATE"], "model": e["IN_SEPARATE"],
+                                           "demucs_pin": e["DEMUCS_VERSION"], "torch_pin": e["TORCH_VERSION"] + " (CPU wheel)",
+                                           "research_only": "SEPARATION_OPTIONS.md 8: must not ship"}
+          print(json.dumps(x))')
+          SEP_ARGS=()
+          if [[ "$IN_SEPARATE" != none ]]; then SEP_ARGS=(--separation "$IN_SEPARATE"); fi
           python guitar_ear/eval_hosted.py merge --plan "$s/plan/plan.json" --sets-dir "$s" --runs "$o/runs" \
-            --hosted "$o/hosted" --product-repo product --extra "$EXTRA" --out "$o/hosted.json"
+            --hosted "$o/hosted" --product-repo product --extra "$EXTRA" --out "$o/hosted.json" "${SEP_ARGS[@]}"
 
       - name: Score (EVALUATION.md 7 step 3; mir_eval only, never the fallback matcher)
         env:
@@ -418,6 +530,21 @@ jobs:
                     f"failures={len(s['failures'])}")
               for f in s['failures']:
                   print(f"    FAILED {f['kind']} {f['set']}/{f['clip_id']} exit={f['exit']} timed_out={f['timed_out']}")
+          sep = h.get('separation')
+          if sep:
+              env = sep.get('environment') or {}
+              print(f"  separation: {sep['separate']}  model={sep['model']}  stem={sep['stem']}  "
+                    f"demucs={env.get('demucs')}  torch={env.get('torch')}  torchaudio={env.get('torchaudio')}  "
+                    f"ffmpeg={json.dumps(env.get('ffmpeg'))}")
+              print(f"  separation.weights: {json.dumps(env.get('weights'))}")
+              print(f"  separation.demucs_seconds_total: {sep['demucs_seconds_total']}  "
+                    f"separate_seconds_total: {sep['separate_seconds_total']}  "
+                    f"separated_wav_sha256: {sep['separated_wav_sha256']}")
+              for s in sep['shards']:
+                  print(f"  sep shard {s['shard']}: clips={s['planned_clips']} audio_s={s['audio_seconds']} "
+                        f"demucs_s={s['demucs_seconds']} separate_s={s['separate_seconds']} failures={s['failures']}")
+              for f in sep['failures']:
+                  print(f"    SEPARATION FAILED {f['set']}/{f['clip_id']} exit={f['exit']} error={f['error']}")
           for line in h.get('problems', []):
               print(f'  PROBLEM: {line}')
           for row in res.get('invalid', []):
@@ -429,6 +556,22 @@ jobs:
           cat "$r/LOSS_BREAKDOWN.md" 2>/dev/null || echo "(no LOSS_BREAKDOWN.md)"
           echo "===== EVAL-BASELINE: END ====="
           { cat "$r/SUMMARY.md" 2>/dev/null; echo; cat "$r/LOSS_BREAKDOWN.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Compare with the committed baseline (separate != none; SEPARATION_OPTIONS.md 7 steps 5-6, 9)
+        if: always() && inputs.separate != 'none'
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          r="$RUNNER_TEMP/results/$RUN_NAME"
+          echo "===== EVAL-BASELINE: COMPARISON WITH $BASELINE_DIR ====="
+          if [[ ! -f "$r/results.json" ]]; then echo "(no results.json: scoring did not run)"; exit 0; fi
+          # The baseline results.json is only in that run's artifact; if it is ever committed at
+          # $BASELINE_DIR/results.json, `score_transcription.py compare` (8.3/8.4) runs as well.
+          python guitar_ear/eval_hosted.py compare-baseline --results "$r/results.json" \
+            --baseline-summary "$BASELINE_DIR/SUMMARY.md" --baseline-run-info "$BASELINE_DIR/RUN_INFO.txt" \
+            --baseline-results "$BASELINE_DIR/results.json" --out "$r/BASELINE_COMPARE.md"
+          echo "===== EVAL-BASELINE: COMPARISON END ====="
+          { echo; cat "$r/BASELINE_COMPARE.md"; } >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@v4
         if: always()

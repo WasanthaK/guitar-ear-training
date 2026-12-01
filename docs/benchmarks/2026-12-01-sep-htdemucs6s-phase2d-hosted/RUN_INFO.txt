@@ -1,0 +1,53 @@
+Source: https://github.com/WasanthaK/guitar-ear-training/actions/runs/46701910656 (score job)
+Research only: Demucs htdemucs_6s weights are not licensed for shipping (SEPARATION_OPTIONS.md 8).
+
+run: 2026-12-01-sep-htdemucs6s-phase2d-hosted  sets=clean+mixed  clips=180  subset=False  valid=True  invalid=0
+  product_commit: "c8c4cd92b51e8d071716c09d47948cc5aa3ec683"
+  product_dirty: false
+  engine: ["guitar-ear-v0.2d+basic-pitch-ensemble-v2-browser", "guitar-ear-v0.2d+basic-pitch-ensemble-v2-browser-tempo-v1"]
+  guitar_ear_model: "guitar-ear-v0.2d-hardneg.best.pt"
+  guitar_ear_onnx_sha256: "f3f8ff172a53b9e015d5ceaca6173107eadf563b54779b646dde0146bd9094a1"
+  node: "v22.23.5"
+  npm_packages: {"@spotify/basic-pitch": "1.0.1", "@tensorflow/tfjs": null, "onnxruntime-node": "1.29.0"}
+  python: "3.11.18"
+  mir_eval: "0.8.2"
+  matcher: "mir_eval"
+  scorer_sha256: "b7e93d14765c591cab453182ba3ce052c111133edf877dea878fec741963d785"
+  set_manifest_sha256: {"clean": "557f81a70edef43ad79e78d534fbe6dd12f1c6cc25001ad3d9a6063317fb45b1", "mix-m06": "557f81a70edef43ad79e78d534fbe6dd12f1c6cc25001ad3d9a6063317fb45b1", "mix-m12": "557f81a70edef43ad79e78d534fbe6dd12f1c6cc25001ad3d9a6063317fb45b1"}
+  run_outputs_sha256: "e89bfc66a3ac6167124f9a1cdb6a386d9e8e0bb672ee32cc54c787594907ddd1"
+  os: "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43"
+  wall_seconds: 7769
+  training_commit: "a82ac9b741d6b9cbf36d03f6905ff411b1720b36"
+  hosted.full_manifest_sha256: "557f81a70edef43ad79e78d534fbe6dd12f1c6cc25001ad3d9a6063317fb45b1"
+  hosted.content_sha256_full: "e26d127e83d5d045b12ef9075824ddcb781d13d35f275afc050a92733a6333b4"
+  hosted.content_sha256_selected: "e26d127e83d5d045b12ef9075824ddcb781d13d35f275afc050a92733a6333b4"
+  hosted.audio_seconds: 5484.218
+  hosted.cli_seconds_total: 7769.24
+  hosted.environment.tfjs: "3.21.0"
+  shard 0: clips=15 audio_s=454.562 cli_s=539.874 elapsed_s=539.886 cpus=4 failures=0
+  shard 1: clips=15 audio_s=454.562 cli_s=678.61 elapsed_s=678.621 cpus=4 failures=0
+  shard 2: clips=15 audio_s=454.562 cli_s=723.777 elapsed_s=723.785 cpus=4 failures=0
+  shard 3: clips=15 audio_s=454.562 cli_s=734.352 elapsed_s=734.36 cpus=4 failures=0
+  shard 4: clips=15 audio_s=454.562 cli_s=696.191 elapsed_s=696.195 cpus=4 failures=0
+  shard 5: clips=15 audio_s=454.562 cli_s=537.547 elapsed_s=537.55 cpus=4 failures=0
+  shard 6: clips=15 audio_s=459.474 cli_s=735.199 elapsed_s=735.215 cpus=4 failures=0
+  shard 7: clips=15 audio_s=459.474 cli_s=543.278 elapsed_s=543.291 cpus=4 failures=0
+  shard 8: clips=15 audio_s=459.474 cli_s=728.014 elapsed_s=728.019 cpus=4 failures=0
+  shard 9: clips=15 audio_s=459.474 cli_s=759.263 elapsed_s=759.268 cpus=4 failures=0
+  shard 10: clips=15 audio_s=459.474 cli_s=546.927 elapsed_s=546.932 cpus=4 failures=0
+  shard 11: clips=15 audio_s=459.474 cli_s=546.208 elapsed_s=546.211 cpus=4 failures=0
+  separation: htdemucs_6s  model=htdemucs_6s  stem=guitar  demucs=4.0.1  torch=2.5.1+cpu  torchaudio=2.5.1+cpu  ffmpeg="ffmpeg version 8.0.1-3ubuntu2 Copyright (c) 2000-2025 the FFmpeg developers"
+  separation.weights: {"5c90dfd2-34c22ccb.th": {"bytes": 54996327, "sha256": "34c22ccb381c6f9fdbf324f04e1e2fe21aaaf293f5ded163a162697ff9a02ddd"}}
+  separation.demucs_seconds_total: 4115.658  separate_seconds_total: 4144.532  separated_wav_sha256: 45a81d4b7c1010f2e3069e8484ee6ebc63137848d816dcce7287c804069b4093
+  sep shard 0: clips=15 audio_s=454.562 demucs_s=330.098 separate_s=332.075 failures=0
+  sep shard 1: clips=15 audio_s=454.562 demucs_s=374.772 separate_s=377.647 failures=0
+  sep shard 2: clips=15 audio_s=454.562 demucs_s=348.953 separate_s=351.676 failures=0
+  sep shard 3: clips=15 audio_s=454.562 demucs_s=313.789 separate_s=316.511 failures=0
+  sep shard 4: clips=15 audio_s=454.562 demucs_s=376.085 separate_s=378.859 failures=0
+  sep shard 5: clips=15 audio_s=454.562 demucs_s=331.906 separate_s=333.878 failures=0
+  sep shard 6: clips=15 audio_s=459.474 demucs_s=370.14 separate_s=372.813 failures=0
+  sep shard 7: clips=15 audio_s=459.474 demucs_s=334.507 separate_s=336.429 failures=0
+  sep shard 8: clips=15 audio_s=459.474 demucs_s=356.244 separate_s=358.914 failures=0
+  sep shard 9: clips=15 audio_s=459.474 demucs_s=322.075 separate_s=324.751 failures=0
+  sep shard 10: clips=15 audio_s=459.474 demucs_s=328.447 separate_s=330.367 failures=0
+  sep shard 11: clips=15 audio_s=459.474 demucs_s=328.642 separate_s=330.612 failures=0
