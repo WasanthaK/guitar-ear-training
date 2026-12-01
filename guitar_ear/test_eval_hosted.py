@@ -326,7 +326,7 @@ SEP_FAIL_CLIP = '05_Style2-100-C_solo__m12'
 def fake_demucs(argv: list[str]) -> int:
     """Stands in for `demucs -n MODEL -d cpu -o OUT track.wav`: writes OUT/MODEL/<track>/<stem>.wav."""
     assert argv[:6] == ['-n', 'htdemucs_6s', '-d', 'cpu', '--shifts', '0'] and argv[6] == '-o', argv
-    out, track = Path(argv[5]), Path(argv[6])
+    out, track = Path(argv[7]), Path(argv[8])
     if track.stem == SEP_FAIL_CLIP:
         print('simulated demucs crash', file=sys.stderr)
         return 1
