@@ -1,0 +1,32 @@
+Source: https://github.com/WasanthaK/guitar-ear-training/actions/runs/46698550729 (score job)
+Product branch: sprint/EXP-01-decoder-keep-onsets
+
+run: 2026-12-01-exp01-preserve-onsets-phase2d-hosted  sets=clean+mixed  clips=180  subset=False  valid=True  invalid=0
+  product_commit: "b922b9ba1e191d8ff443eb3351d8b3f244b7144f"
+  product_dirty: false
+  engine: ["guitar-ear-v0.2d+basic-pitch-ensemble-v2-browser", "guitar-ear-v0.2d+basic-pitch-ensemble-v2-browser-tempo-v1"]
+  guitar_ear_model: "guitar-ear-v0.2d-hardneg.best.pt"
+  guitar_ear_onnx_sha256: "f3f8ff172a53b9e015d5ceaca6173107eadf563b54779b646dde0146bd9094a1"
+  node: "v22.23.5"
+  npm_packages: {"@spotify/basic-pitch": "1.0.1", "@tensorflow/tfjs": null, "onnxruntime-node": "1.29.0"}
+  python: "3.11.18"
+  mir_eval: "0.8.2"
+  matcher: "mir_eval"
+  scorer_sha256: "b7e93d14765c591cab453182ba3ce052c111133edf877dea878fec741963d785"
+  set_manifest_sha256: {"clean": "99f1d9aa5251f806ad8acbf6e86abcab9caafe6b0c124d6f752d2224ff1cdc7d", "mix-m06": "99f1d9aa5251f806ad8acbf6e86abcab9caafe6b0c124d6f752d2224ff1cdc7d", "mix-m12": "99f1d9aa5251f806ad8acbf6e86abcab9caafe6b0c124d6f752d2224ff1cdc7d"}
+  run_outputs_sha256: "108408d9c674fb7ed88c7aa94067c384f85ee5c3b6df3f32813e357755690dae"
+  os: "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43"
+  wall_seconds: 7462
+  training_commit: "c169da8482712b6f4848547e15422ff5c1e3371d"
+  hosted.full_manifest_sha256: "99f1d9aa5251f806ad8acbf6e86abcab9caafe6b0c124d6f752d2224ff1cdc7d"
+  hosted.content_sha256_full: "e26d127e83d5d045b12ef9075824ddcb781d13d35f275afc050a92733a6333b4"
+  hosted.content_sha256_selected: "e26d127e83d5d045b12ef9075824ddcb781d13d35f275afc050a92733a6333b4"
+  hosted.audio_seconds: 5484.218
+  hosted.cli_seconds_total: 7462.195
+  hosted.environment.tfjs: "3.21.0"
+  shard 0: clips=30 audio_s=914.036 cli_s=1463.233 elapsed_s=1463.258 cpus=4 failures=0
+  shard 1: clips=30 audio_s=914.036 cli_s=1441.232 elapsed_s=1441.26 cpus=4 failures=0
+  shard 2: clips=30 audio_s=914.036 cli_s=1530.252 elapsed_s=1530.261 cpus=4 failures=0
+  shard 3: clips=30 audio_s=914.036 cli_s=792.711 elapsed_s=792.72 cpus=4 failures=0
+  shard 4: clips=30 audio_s=914.036 cli_s=774.775 elapsed_s=774.786 cpus=4 failures=0
+  shard 5: clips=30 audio_s=914.036 cli_s=1459.992 elapsed_s=1460.003 cpus=4 failures=0
