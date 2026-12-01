@@ -22,4 +22,8 @@ for case in range(300):
         m1=u._bipartite_match({k:list(v) for k,v in G.items()}); m2=st._bipartite_match({k:list(v) for k,v in G.items()})
         print('util',sorted((int(a),int(b)) for a,b in m1.items())); print('port',sorted((int(a),int(b)) for a,b in m2.items()))
         print('types',type(next(iter(G))), [type(x) for x in list(G.values())[0][:1]])
+        print('od',repr(od[13,12]),'raw',repr(abs(r[13,0]-ei[12,0])),'pd',repr(pd[13,12]))
+        print('r13',repr(r[13,0]),'e12',repr(ei[12,0]),'rh',repr(rh[13]),'eh',repr(eh[12]))
+        e2=t.match_notes(*args,**k); print('again',len(e2))
+        import inspect; print('SRC0', inspect.getsource(t.match_notes).split('# set the comparison')[0][-600:])
         break
