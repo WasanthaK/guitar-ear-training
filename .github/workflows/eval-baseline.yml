@@ -1,0 +1,461 @@
+name: Eval Baseline (hosted)
+
+# eval-v1 baseline on GitHub-hosted runners (docs/EVALUATION.md 7.1). Manual-only (repo
+# policy S2-01), GitHub-hosted ubuntu-latest only (never the owner's PC runner), no secrets.
+#
+#   prepare      resolve the product commit, download/cache GuitarSet + BabySlakh, build the
+#                eval-v1 test sets (7 step 1), plan shards balanced by clip duration
+#   shard (N)    rebuild the sets from the cached datasets (same manifest sha required), run the
+#                product CLI on the shard's clips (7 step 2), upload the raw JSON outputs
+#   score        merge shards, score with mir_eval (7 step 3), stage diagnostics, print, upload
+#
+# Audio never leaves a runner: artifacts hold JSON and logs only (checked before every upload).
+on:
+  workflow_dispatch:
+    inputs:
+      sets:
+        description: 'Sets to run: clean (60 clips) or clean+mixed (clean, mix-m06, mix-m12: 180 clips)'
+        type: choice
+        options: [clean, clean+mixed]
+        default: clean
+      label:
+        description: 'Run label, [a-z0-9-]+, must contain "phase2d" (the CLI runs Phase-2d); the date is prefixed automatically'
+        type: string
+        default: baseline-phase2d-hosted
+      product_ref:
+        description: 'youtube-music-notes ref (branch, tag or sha); must contain PR #16 (--dump-stages, --notes-in)'
+        type: string
+        default: main
+      max_clips:
+        description: 'Empty = all 60 stems. N = N clean stems spread over styles (and the same stems in each mix): smoke run'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PRODUCT_REPO: WasanthaK/youtube-music-notes
+  GUITARSET_ZENODO: '3371780'
+  BABYSLAKH_ZENODO: '4603844'
+  DATASET_CACHE_KEY: eval-datasets-guitarset-zenodo3371780-babyslakh-zenodo4603844-v1
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    outputs:
+      product_sha: ${{ steps.product.outputs.sha }}
+      manifest_sha: ${{ steps.build.outputs.manifest_sha }}
+      shards: ${{ steps.plan.outputs.shards }}
+      date: ${{ steps.validate.outputs.date }}
+      label: ${{ steps.validate.outputs.label }}
+    steps:
+      - name: Validate inputs
+        id: validate
+        env:
+          LABEL: ${{ inputs.label }}
+          MAX_CLIPS: ${{ inputs.max_clips }}
+          SETS: ${{ inputs.sets }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          if ! [[ "$LABEL" =~ ^[a-z0-9-]+$ ]]; then fail "label must match [a-z0-9-]+, got '$LABEL'"; fi
+          if [[ "$LABEL" != *phase2d* ]]; then fail "label must say phase2d (the CLI runs Phase-2d), got '$LABEL'"; fi
+          if [[ "$LABEL" == *-no-guitar-ear ]]; then fail "this workflow does not pass --no-guitar-ear; drop the -no-guitar-ear suffix"; fi
+          if [[ "$LABEL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}- ]]; then fail "give the label without a date; the run date is prefixed"; fi
+          if ! [[ "$MAX_CLIPS" =~ ^[0-9]*$ ]]; then fail "max_clips must be empty or a number, got '$MAX_CLIPS'"; fi
+          if [[ "$SETS" != clean && "$SETS" != clean+mixed ]]; then fail "sets must be clean or clean+mixed"; fi
+          echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "sets=$SETS label=$LABEL max_clips='${MAX_CLIPS}' runner=${RUNNER_ENVIRONMENT:-unknown} nproc=$(nproc)"
+
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Checkout product repo
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.PRODUCT_REPO }}
+          ref: ${{ inputs.product_ref }}
+          path: product
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve product commit and check the CLI
+        id: product
+        env:
+          PRODUCT_REF: ${{ inputs.product_ref }}
+        run: |
+          sha=$(git -C product rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "product_ref=$PRODUCT_REF -> $sha"
+          help=$(node product/extension/tools/transcribe.mjs --help)
+          for flag in --dump-stages --notes-in --instrument; do
+            grep -q -- "$flag" <<<"$help" || { echo "::error::product CLI at $sha lacks $flag (needs PR #16)"; exit 1; }
+          done
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: guitar_ear/requirements-eval.txt
+
+      - name: Install Python dependencies and FFmpeg
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r guitar_ear/requirements-eval.txt
+          command -v ffmpeg >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; }
+          ffmpeg -version | head -1
+          python -c "import numpy, scipy, mir_eval; print('numpy', numpy.__version__, 'scipy', scipy.__version__, 'mir_eval', mir_eval.__version__)"
+
+      - name: Restore datasets cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/eval-data/datasets
+          key: ${{ env.DATASET_CACHE_KEY }}
+
+      - name: Download GuitarSet and BabySlakh (Zenodo)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          d="$HOME/eval-data/datasets"
+          mkdir -p "$d"
+          python guitar_ear/download_guitarset.py --dest "$d/GuitarSet" --retries 4 --skip-if-present
+          # BabySlakh is needed even for sets=clean: build_eval_sets.py always builds the
+          # whole test split, so the set manifest (set id, 1.6) is the same as a full build.
+          for attempt in 1 2 3; do
+            python guitar_ear/download_babyslakh.py --dest "$d/BabySlakh" && break
+            [[ $attempt == 3 ]] && exit 1
+            echo "BabySlakh download failed; retry in $((60 * attempt)) s"; sleep $((60 * attempt))
+          done
+          rm -f "$d"/*.zip "$d"/*.part "$d"/GuitarSet/*.zip "$d"/GuitarSet/*.part
+          du -sh "$d"/*
+
+      - name: Save datasets cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/eval-data/datasets
+          key: ${{ env.DATASET_CACHE_KEY }}
+
+      - name: Build eval-v1 test sets (EVALUATION.md 7 step 1)
+        id: build
+        run: |
+          d="$HOME/eval-data"
+          echo "jams=$(find "$d/datasets/GuitarSet" -name '*.jams' | wc -l) mic_wavs=$(find "$d/datasets/GuitarSet" -name '*_mic.wav' | wc -l)"
+          python guitar_ear/build_eval_sets.py --split test --guitarset "$d/datasets/GuitarSet" \
+            --babyslakh "$d/datasets/BabySlakh" --out "$d/eval-v1" | tee "$RUNNER_TEMP/build.log"
+          sha=$(sha256sum "$d/eval-v1/manifest.json" | cut -d' ' -f1)
+          grep -q "manifest_sha256=$sha" "$RUNNER_TEMP/build.log"
+          echo "manifest_sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Plan shards
+        id: plan
+        env:
+          SETS: ${{ inputs.sets }}
+          MAX_CLIPS: ${{ inputs.max_clips }}
+        run: |
+          d="$HOME/eval-data"
+          python guitar_ear/eval_hosted.py plan --manifest "$d/eval-v1/manifest.json" --sets "$SETS" \
+            --max-clips "$MAX_CLIPS" --out "$d/plan" | tee "$RUNNER_TEMP/plan.log"
+          echo "shards=$(grep '^shard_indices=' "$RUNNER_TEMP/plan.log" | cut -d= -f2-)" >> "$GITHUB_OUTPUT"
+
+      - name: Stage set JSON (manifest, refs, notes_in, plan; no audio)
+        run: |
+          d="$HOME/eval-data"; s="$RUNNER_TEMP/sets-json"
+          mkdir -p "$s"
+          (cd "$d/eval-v1" && find . -name '*.json' \( -path '*/refs/*' -o -path '*/notes_in/*' -o -name manifest.json \) \
+            -exec cp --parents {} "$s/" \;)
+          cp -r "$d/plan" "$s/plan"
+          if find "$s" -type f ! -name '*.json' | grep -q .; then echo "::error::non-JSON file staged"; exit 1; fi
+          echo "staged $(find "$s" -type f | wc -l) JSON files"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-sets-json
+          path: ${{ runner.temp }}/sets-json
+          if-no-files-found: error
+          retention-days: 7
+
+  shard:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Checkout product repo at the resolved commit
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.PRODUCT_REPO }}
+          ref: ${{ needs.prepare.outputs.product_sha }}
+          path: product
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: guitar_ear/requirements-eval.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: product/extension/package.json
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r guitar_ear/requirements-eval.txt
+          command -v ffmpeg >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; }
+          # --no-package-lock: the product repo has no lockfile (8.2); writing one would make
+          # the checkout dirty (provenance.product_dirty) without changing what is installed.
+          (cd product/extension && npm install --no-package-lock --no-audit --no-fund)
+          node --version
+
+      - name: Restore datasets cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/eval-data/datasets
+          key: ${{ env.DATASET_CACHE_KEY }}
+          fail-on-cache-miss: true
+
+      - name: Rebuild eval-v1 test sets (must match the prepare job's manifest)
+        env:
+          WANT_SHA: ${{ needs.prepare.outputs.manifest_sha }}
+        run: |
+          d="$HOME/eval-data"
+          python guitar_ear/build_eval_sets.py --split test --guitarset "$d/datasets/GuitarSet" \
+            --babyslakh "$d/datasets/BabySlakh" --out "$d/eval-v1"
+          sha=$(sha256sum "$d/eval-v1/manifest.json" | cut -d' ' -f1)
+          [[ "$sha" == "$WANT_SHA" ]] || { echo "::error::manifest sha $sha != prepare $WANT_SHA (non-deterministic build)"; exit 1; }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: eval-sets-json
+          path: ${{ runner.temp }}/sets-json
+
+      - name: Run the product CLI on this shard (EVALUATION.md 7 step 2)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          o="$RUNNER_TEMP/eval-out"
+          python guitar_ear/eval_hosted.py run-shard --plan "$RUNNER_TEMP/sets-json/plan/plan.json" --shard "$SHARD" \
+            --sets-dir "$HOME/eval-data/eval-v1" --runs "$o/runs" --hosted "$o/hosted" --product-repo product
+
+      - name: Check no audio is staged
+        if: always()
+        run: |
+          o="$RUNNER_TEMP/eval-out"
+          mkdir -p "$o"
+          if find "$o" -type f ! \( -name '*.json' -o -name '*.log' -o -name '*.txt' \) | grep .; then
+            echo "::error::unexpected file types in shard output"; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/eval-out
+          if-no-files-found: warn
+          retention-days: 7
+
+  score:
+    needs: [prepare, shard]
+    if: ${{ always() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout training repo
+        uses: actions/checkout@v5
+
+      - name: Checkout product repo at the resolved commit
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.PRODUCT_REPO }}
+          ref: ${{ needs.prepare.outputs.product_sha }}
+          path: product
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: guitar_ear/requirements-eval.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: product/extension/package.json
+
+      - name: Install dependencies (scorer provenance reads node, npm ls and the model files)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r guitar_ear/requirements-eval.txt
+          (cd product/extension && npm install --no-package-lock --no-audit --no-fund)
+          python -c "import mir_eval; v = mir_eval.__version__; print('mir_eval', v); assert v == '0.8.2', v"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: eval-sets-json
+          path: ${{ runner.temp }}/sets-json
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true   # all shards failed: merge then reports every shard missing
+        with:
+          pattern: eval-shard-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/eval-out
+
+      - name: Merge shards
+        env:
+          IN_SETS: ${{ inputs.sets }}
+          IN_LABEL: ${{ needs.prepare.outputs.label }}
+          IN_PRODUCT_REF: ${{ inputs.product_ref }}
+          IN_MAX_CLIPS: ${{ inputs.max_clips }}
+          PRODUCT_SHA: ${{ needs.prepare.outputs.product_sha }}
+          SHARD_RESULT: ${{ needs.shard.result }}
+        run: |
+          s="$RUNNER_TEMP/sets-json"; o="$RUNNER_TEMP/eval-out"
+          mkdir -p "$o/runs" "$o/hosted"
+          EXTRA=$(python -c 'import json, os; e = os.environ; print(json.dumps({
+              "workflow_run_id": e["GITHUB_RUN_ID"], "workflow_run_attempt": e["GITHUB_RUN_ATTEMPT"],
+              "inputs": {"sets": e["IN_SETS"], "label": e["IN_LABEL"], "product_ref": e["IN_PRODUCT_REF"],
+                         "max_clips": e["IN_MAX_CLIPS"]},
+              "product_sha_resolved": e["PRODUCT_SHA"], "shard_job_result": e["SHARD_RESULT"]}))')
+          python guitar_ear/eval_hosted.py merge --plan "$s/plan/plan.json" --sets-dir "$s" --runs "$o/runs" \
+            --hosted "$o/hosted" --product-repo product --extra "$EXTRA" --out "$o/hosted.json"
+
+      - name: Score (EVALUATION.md 7 step 3; mir_eval only, never the fallback matcher)
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          unset EVAL_ALLOW_FALLBACK_MATCHER
+          s="$RUNNER_TEMP/sets-json"; o="$RUNNER_TEMP/eval-out"; r="$RUNNER_TEMP/results/$RUN_NAME"
+          python guitar_ear/score_transcription.py score --sets "$s" --runs "$o/runs" --label "$RUN_NAME" \
+            --product-repo product --out "$r" > "$RUNNER_TEMP/score.log"
+          tail -n 1 "$RUNNER_TEMP/score.log"
+          python - "$r/results.json" <<'PY'
+          import json, sys
+          res = json.load(open(sys.argv[1], encoding='utf-8'))
+          matcher = res['provenance']['matcher']
+          assert matcher == 'mir_eval', f'scored with {matcher}, not mir_eval'
+          PY
+
+      - name: Stage diagnostics (where notes are lost)
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          s="$RUNNER_TEMP/sets-json"; o="$RUNNER_TEMP/eval-out"; r="$RUNNER_TEMP/results/$RUN_NAME"
+          python guitar_ear/eval_loss_breakdown.py --results "$r/results.json" --sets "$s" --runs "$o/runs" \
+            --out "$r" > /dev/null
+
+      - name: Collect artifact files (JSON and logs only)
+        if: always()
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          s="$RUNNER_TEMP/sets-json"; o="$RUNNER_TEMP/eval-out"; r="$RUNNER_TEMP/results/$RUN_NAME"
+          mkdir -p "$r"
+          if [[ -f "$o/hosted.json" ]]; then cp "$o/hosted.json" "$r/"; fi
+          if [[ -f "$s/plan/plan.json" ]]; then cp "$s/plan/plan.json" "$r/"; fi
+          # Full set manifest (hashes only, no audio, no notes): docs/benchmarks/sets/ copy (1.6) if wanted.
+          if [[ -f "$s/manifest.full.json" ]]; then cp "$s/manifest.full.json" "$r/set-manifest.json"
+          elif [[ -f "$s/manifest.json" ]]; then cp "$s/manifest.json" "$r/set-manifest.json"; fi
+          if [[ -d "$o/runs" ]]; then cp -r "$o/runs" "$r/runs"; fi
+          if [[ -d "$o/hosted" ]]; then cp -r "$o/hosted" "$r/shards"; fi
+          if find "$r" -type f ! \( -name '*.json' -o -name '*.md' -o -name '*.log' -o -name '*.txt' \) | grep .; then
+            echo "::error::unexpected file types in results artifact"; exit 1
+          fi
+          du -sh "$r"
+
+      - name: Print results
+        if: always()
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          o="$RUNNER_TEMP/eval-out"; r="$RUNNER_TEMP/results/$RUN_NAME"
+          echo "===== EVAL-BASELINE: RUN INFO ====="
+          python - "$r" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = Path(sys.argv[1])
+          h = json.loads((r / 'hosted.json').read_text(encoding='utf-8')) if (r / 'hosted.json').is_file() else {}
+          res = json.loads((r / 'results.json').read_text(encoding='utf-8')) if (r / 'results.json').is_file() else {}
+          p = res.get('provenance', {})
+          print(f"run: {r.name}  sets={h.get('sets')}  clips={h.get('n_clips')}  subset={h.get('subset')}  "
+                f"valid={res.get('valid')}  invalid={len(res.get('invalid', []))}")
+          for k in ('product_commit', 'product_dirty', 'engine', 'guitar_ear_model', 'guitar_ear_onnx_sha256', 'node',
+                    'npm_packages', 'python', 'mir_eval', 'matcher', 'scorer_sha256', 'set_manifest_sha256',
+                    'run_outputs_sha256', 'os', 'wall_seconds', 'training_commit'):
+              print(f'  {k}: {json.dumps(p.get(k))}')
+          for k in ('full_manifest_sha256', 'content_sha256_full', 'content_sha256_selected', 'audio_seconds',
+                    'cli_seconds_total'):
+              print(f'  hosted.{k}: {json.dumps(h.get(k))}')
+          print(f"  hosted.environment.tfjs: {json.dumps(h.get('environment', {}).get('tfjs'))}")
+          for s in h.get('shards', []):
+              print(f"  shard {s['shard']}: clips={s['planned_clips']} audio_s={s['audio_seconds']} "
+                    f"cli_s={s['cli_seconds']} elapsed_s={s['elapsed_seconds']} cpus={s['cpu_count']} "
+                    f"failures={len(s['failures'])}")
+              for f in s['failures']:
+                  print(f"    FAILED {f['kind']} {f['set']}/{f['clip_id']} exit={f['exit']} timed_out={f['timed_out']}")
+          for line in h.get('problems', []):
+              print(f'  PROBLEM: {line}')
+          for row in res.get('invalid', []):
+              print(f"  INVALID: {row['set']}/{row['clip_id']} ({row['reason']})")
+          PY
+          echo "===== EVAL-BASELINE: SUMMARY.md ====="
+          cat "$r/SUMMARY.md" 2>/dev/null || echo "(no SUMMARY.md: scoring did not run)"
+          echo "===== EVAL-BASELINE: STAGE DIAGNOSTICS (LOSS_BREAKDOWN.md) ====="
+          cat "$r/LOSS_BREAKDOWN.md" 2>/dev/null || echo "(no LOSS_BREAKDOWN.md)"
+          echo "===== EVAL-BASELINE: END ====="
+          { cat "$r/SUMMARY.md" 2>/dev/null; echo; cat "$r/LOSS_BREAKDOWN.md" 2>/dev/null; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-baseline-${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Fail if the run is not usable
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          r="$RUNNER_TEMP/results/$RUN_NAME"
+          python - "$r" <<'PY'
+          import json, sys
+          from pathlib import Path
+          r = Path(sys.argv[1])
+          h = json.loads((r / 'hosted.json').read_text(encoding='utf-8'))
+          res = json.loads((r / 'results.json').read_text(encoding='utf-8'))
+          bad = []
+          if h.get('problems'):
+              bad.append(f"{len(h['problems'])} merge problem(s)")
+          if res.get('valid') is not True:
+              bad.append(f"{len(res.get('invalid', []))} invalid clip(s) (valid: false, may not be used for a decision, 4.5)")
+          if bad:
+              print('::error::' + '; '.join(bad))
+              sys.exit(1)
+          print('run usable: valid=true, no merge problems')
+          PY
