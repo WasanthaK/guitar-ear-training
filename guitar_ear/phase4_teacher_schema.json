@@ -1,0 +1,17 @@
+{
+  "type":"object",
+  "required":["gesture","events","window_confidence","assessment"],
+  "properties":{
+    "gesture":{"type":"string","enum":["lead","chord","arpeggio","double_stop","repeated_note","unknown"]},
+    "events":{"type":"array","items":{"type":"object","required":["candidate_id","decision","confidence","reason"],"properties":{
+      "candidate_id":{"type":"string"},
+      "decision":{"type":"string","enum":["KEEP","REJECT_DUPLICATE_PARTIAL","REJECT_OVERSEGMENT","SUSTAIN","REPLUCK"]},
+      "role":{"type":"string","enum":["bass","chord_tone","melody","double_stop","unknown"]},
+      "articulation":{"type":"string","enum":["pluck","strum","sustain","legato","unknown"]},
+      "confidence":{"type":"number","minimum":0,"maximum":1},
+      "reason":{"type":"string"}
+    }}},
+    "window_confidence":{"type":"number","minimum":0,"maximum":1},
+    "assessment":{"type":"string"}
+  }
+}

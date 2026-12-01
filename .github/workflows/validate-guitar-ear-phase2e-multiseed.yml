@@ -1,0 +1,111 @@
+name: Validate Guitar Ear Phase 2e Multi Seed
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: guitar-ear-phase2e-multiseed
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Refresh PATH
+        shell: powershell
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          $env:Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify prerequisites
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          foreach ($p in @($python,"C:\guitar-ear-data\phase2d-combined.jsonl","C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt")) { if (-not (Test-Path $p)) { throw "Missing $p" } }
+          & $python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
+          if ($LASTEXITCODE -ne 0) { throw "CUDA validation failed" }
+
+      - name: Smoke test Phase 2e
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try { & $python test_phase2e.py; if ($LASTEXITCODE -ne 0) { throw "Phase 2e smoke failed" } }
+          finally { Pop-Location }
+
+      - name: Prepare rhythm manifest
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python prepare_phase2e_rhythm.py --input "C:\guitar-ear-data\phase2d-combined.jsonl" --output "C:\guitar-ear-data\phase2e-rhythm.jsonl" --max-seconds 30
+            if ($LASTEXITCODE -ne 0) { throw "Rhythm manifest failed" }
+          } finally { Pop-Location }
+
+      - name: Check shared GPU capacity
+        shell: powershell
+        run: |
+          $free = [int]((& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | Select-Object -First 1))
+          Write-Host "free_vram=$free MiB"
+          if ($free -lt 2200) { throw "Need at least 2200 MiB free VRAM" }
+          "PHASE2E_BATCH=8" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          exit 0
+
+      - name: Train and evaluate seeds
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\results" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\checkpoints" | Out-Null
+          Push-Location guitar_ear
+          try {
+            foreach ($seed in @(7,17,29)) {
+              Write-Host "=== PHASE2E SEED $seed ==="
+              $best = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-seed$seed.best.pt"
+              $latest = "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2e-seed$seed.latest.pt"
+              foreach ($p in @($best,$latest)) { if (Test-Path $p) { Remove-Item $p -Force } }
+              $env:PHASE2E_SEED = "$seed"
+              & $python train_phase2e_seeded.py `
+                --manifest "C:\guitar-ear-data\phase2e-rhythm.jsonl" `
+                --init-checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt" `
+                --epochs 4 --batch-size $env:PHASE2E_BATCH --num-workers 4 --prefetch-factor 2 `
+                --crop-seconds 3.0 --lr 0.0003 --rhythm-dropout 0.20 `
+                --out $best --latest-out $latest
+              if ($LASTEXITCODE -ne 0) { throw "Training failed seed $seed" }
+              & $python evaluate_phase2e.py `
+                --manifest "C:\guitar-ear-data\phase2e-rhythm.jsonl" `
+                --phase2d-checkpoint "C:\guitar-ear-data\checkpoints\guitar-ear-v0.2d-hardneg.best.pt" `
+                --phase2e-checkpoint $best `
+                --batch-size $env:PHASE2E_BATCH --num-workers 4 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\results\phase2e-seed-$seed.json"
+              if ($LASTEXITCODE -ne 0) { throw "Evaluation failed seed $seed" }
+              Copy-Item $best "$env:GITHUB_WORKSPACE\checkpoints\guitar-ear-v0.2e-seed$seed.best.pt" -Force
+            }
+          } finally { Pop-Location }
+
+      - name: Aggregate held-out results
+        shell: powershell
+        run: |
+          $python = "C:\Users\User\youtube-music-notes\research\guitar_ear\.venv\Scripts\python.exe"
+          Push-Location guitar_ear
+          try {
+            & $python aggregate_phase2e_multiseed.py `
+              "$env:GITHUB_WORKSPACE\results\phase2e-seed-7.json" `
+              "$env:GITHUB_WORKSPACE\results\phase2e-seed-17.json" `
+              "$env:GITHUB_WORKSPACE\results\phase2e-seed-29.json" | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\results\phase2e-multiseed-summary.json"
+            if ($LASTEXITCODE -ne 0) { throw "Aggregation failed" }
+          } finally { Pop-Location }
+
+      - name: Upload multi-seed validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: guitar-ear-v0.2e-multiseed-${{ github.run_number }}
+          path: |
+            results/*.json
+            checkpoints/*.pt
+          if-no-files-found: error
+          retention-days: 30
