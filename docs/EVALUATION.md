@@ -363,6 +363,20 @@ Get-ChildItem "$Data\eval-runs\det-*\*.stages.json" | Get-FileHash | Sort-Object
 
 Time the first clip; at the observed rate, the 180 pipeline runs may take hours (Basic Pitch runs on TF.js pure-JS CPU). Step 2 can be stopped and restarted.
 
+### 7.1 Hosted run (GitHub Actions)
+
+`.github/workflows/eval-baseline.yml` runs steps 1–3 on GitHub-hosted `ubuntu-latest` runners (never the owner's PC). Manual only; inputs `sets` (`clean` | `clean+mixed`), `label` (default `baseline-phase2d-hosted`; must contain `phase2d`; the run date is prefixed), `product_ref` (default `main`; must contain PR #16), `max_clips` (empty = all 60 stems; N = N clean stems spread over the sorted list, plus the same stems in each mix, for a smoke run).
+
+- Jobs: `prepare` (resolve `product_ref` to one commit used by every job; GuitarSet + BabySlakh from Zenodo into the Actions cache, key on records 3371780 / 4603844; step 1; plan up to 6 shards balanced by clip duration) → `shard` × N (rebuild the sets from the cache and require the same manifest sha256; run step 2 with the same flags and layout, via `guitar_ear/eval_hosted.py run-shard`) → `score` (merge shards, step 3 with `mir_eval==0.8.2`, never the fallback matcher, then `guitar_ear/eval_loss_breakdown.py`).
+- BabySlakh is downloaded even for `sets=clean`, because the builder always builds the whole test split; that keeps the manifest the same as a full build.
+- The `score` log prints, between `===== EVAL-BASELINE: … =====` markers: run info (provenance, shard timings, CLI failures, invalid clips), `SUMMARY.md` in full, and `LOSS_BREAKDOWN.md`. That file holds a per-stage table (note P/R/F1, TAB accuracy, TAB-F1, incl. `solver_only`), the 10 clips per set with the lowest `final` F1 with their stage F1s, and where reference notes are lost (missed by `basic_pitch`, lost/regained at `guitar_ear_gate`, `decoder` and `final`, each with a cause) plus false positives per stage. These are diagnostics, not eval-v1 metrics.
+- Artifact `eval-baseline-<date>-<label>` (30 days): `results.json`, `SUMMARY.md`, `LOSS_BREAKDOWN.md`, `loss_breakdown.json`, `hosted.json`, `plan.json`, the full set manifest, and the raw CLI JSON outputs and logs (`runs/`). The workflow checks that no audio is uploaded (8.1). Commit only `results.json` and `SUMMARY.md` to `docs/benchmarks/` (5).
+- Differences from the PC run: `provenance.wall_seconds` is the summed CLI time over all shards, not elapsed time. `npm install --no-package-lock` keeps `product_dirty` false. The transitive `@tensorflow/tfjs` version is in `hosted.json` (`environment.tfjs`).
+- Subset runs (`sets=clean`, or `max_clips` set) are scored against a filtered manifest. Its sha256 becomes `set_manifest_sha256`, and the full manifest's sha256 is in `hosted.json`. A subset run is never a baseline for a full run.
+- Comparability: numbers from a hosted run are comparable to a PC run only if every 8.3 provenance condition holds. In particular, `set_manifest_sha256` must be equal. The manifest also records `builder_commit`, Python, numpy, scipy and FFmpeg versions, so in practice it differs between the PC and a hosted runner even for identical clips. `hosted.json` `content_sha256_full` (a hash over clip ids and WAV/reference hashes only) shows whether two builds hold the same clips, but `compare` still reports `NOT COMPARABLE`. Compare hosted runs with hosted runs.
+- The CI subset baseline (6.7) remains the product CI job's own `results.json`. This workflow never produces or replaces `baseline.json`.
+- A run with any invalid clip or a shard/environment mismatch fails its last step (results are still printed and uploaded) and may not be used for a decision (4.5).
+
 ---
 
 ## 8. Rules
