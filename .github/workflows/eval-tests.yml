@@ -29,4 +29,5 @@ jobs:
         run: |
           python -c "import mir_eval; print('mir_eval', mir_eval.__version__)"
           python -c "import inspect, mir_eval.transcription as t, mir_eval.util as u; print('=====MATCH'); print(inspect.getsource(t.match_notes)); print('=====BIP'); print(inspect.getsource(u._bipartite_match)); print('=====END')"
+          python guitar_ear/_dbg_parity.py || true
           python -m pytest -v guitar_ear/test_eval_scoring.py guitar_ear/test_eval_sets.py
