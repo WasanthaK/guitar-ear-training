@@ -50,7 +50,21 @@ Caveat that shapes the plan: the eval-v1 backing is BabySlakh, which uses the sa
 4. **The validation that drives checkpoint choice** uses Slakh `validation` plus eval-v1 `dev` (player 04). eval-v1 `test` (player 05) is scored once per frozen candidate (P5) and never used to choose anything (EVALUATION 1.3).
 5. **No YouTube audio, no Demucs outputs, and no audio from the owner's local benchmark clips** may ever enter a training index (EVALUATION 8.1, LICENCES §7).
 
-### 2.3 Preprocessing (P0, PC runner, `C:\guitar-ear-data`)
+### 2.3 Preprocessing (P0, PC runner, data on D:)
+
+**Storage rule (owner, 2 Dec 2026):** everything new and large for the separator goes on **D:**, under one root, `D:\guitar-ear-sep\`:
+
+| Path | Contents | Size (est.) |
+|---|---|---|
+| `D:\guitar-ear-sep\downloads\` | Slakh2100 tar.gz, Guitar-TECHS zips (deleted after caching) | ~105 GB, temporary |
+| `D:\guitar-ear-sep\cache22k\` | 22.05 kHz mono FLAC group submixes, activity files, DATA_REPORT.json | ~35–50 GB |
+| `D:\guitar-ear-sep\checkpoints\` | separator checkpoints, optimiser state, ONNX exports | a few GB |
+| `D:\guitar-ear-sep\runs\` | training logs, curves, dev-eval outputs | small |
+| `D:\guitar-ear-sep\tmp\` | scratch (PyTorch/pip temp, set `TEMP`/`TMP` here in the jobs) | varies |
+
+- **What stays on C:** the existing `C:\guitar-ear-data` stays read-only for this work. GuitarSet, BabySlakh and NSynth are read from there, and their cached copies are written to D:. The runner's `_work` checkout folder and the Python venv stay on C:; they're small.
+- **Every PC job takes the root as an input** (`data_root`, default `D:\guitar-ear-sep`). Its first step checks that D: is mounted, writable and has the free space that job needs. If not, it stops with a clear message. D: appears to be an external drive ("KINGSTON"), so a job must never fall back to C: silently.
+- **Shared GPU, so jobs resume:** a long job can be stopped and restarted, and it continues from the last checkpoint on D:.
 
 - `download_slakh.py`: Zenodo API, resumable, md5 check, same style as `download_babyslakh.py`.
 - `prepare_slakh_sep.py` **streams the tar.gz** with `tarfile` (never fully extracted; saves ~105 GB). For each track it parses `metadata.yaml` (reuse `parse_stem_classes`), decodes the stems and resamples 44.1 → 22.05 kHz (`resample_poly(x, 1, 2)`). It then writes **five group submixes** as FLAC: `guitar` (inst_class Guitar = GM programs 24–31), `bass`, `keys` (Piano, Chromatic Percussion, Organ), `drums`, `other` (Strings, Ensemble, Brass, Reed, Pipe, Synth Lead/Pad, …), plus `synth_lead` kept separate as a hard negative. Stems flagged as drums go to `drums`.
@@ -118,7 +132,7 @@ Gains and augmentation (all from scratch in numpy or torch; no GPL tools, so ped
 | Item | Setting |
 |---|---|
 | Where | Private repo `WasanthaK/private_guitar_training`, workflow `train-separator.yml`, `runs-on: [self-hosted, private_guitar_trainer]`, `workflow_dispatch` only. It checks out this public repo at a pinned sha (no token needed) |
-| Python | A venv under `C:\guitar-ear-data\venvs` with CUDA torch ≥ 2.5 (P0 picks or creates it from an existing venv's interpreter; never system Python 3.14) |
+| Python | A venv under `C:\guitar-ear-data\venvs` with CUDA torch ≥ 2.5 (P0 picks or creates it from an existing venv's interpreter; never system Python 3.14). pip/torch caches and `TEMP` point to `D:\guitar-ear-sep\tmp` |
 | Precision | `torch.autocast(float16)` + GradScaler on the 4090. **fp32 on the 1080 Ti** (Pascal has no fast fp16, so AMP gives no speed-up there) |
 | VRAM cap | `torch.cuda.set_per_process_memory_fraction(budget / total)` with budget = min(free − 600 MiB, 2,800 MiB) on the 4090 and min(free − 500 MiB, 4,000 MiB) on the 1080 Ti. Refuse to start below 2,200 MiB free (same rule as `train-guitar-ear-phase2d.yml`) |
 | Auto batch probe | Try batch 16, 12, 8, 6, 4, 2 for 3 AMP fwd+bwd steps on worst-case 6 s chunks, then `torch.cuda.max_memory_reserved()`. Pick the largest batch that peaks ≤ 85 % of budget, set `accum = ceil(32 / batch)` (effective batch 32), and log it like `training_memory_smoke.py`. If batch < 4, turn on gradient checkpointing in the encoder and probe again |
@@ -271,7 +285,7 @@ Owner: ______________________ Date: ____________
 
 ## 10. Open questions (max 5)
 
-1. **Disk:** is ~155 GB peak (≈ 50 GB steady) free under `C:\guitar-ear-data`, or should the Slakh tar and cache go on another drive? *Answered 2 Dec 2026 (runner check run 46779039292): C: has 344 GB free and D: 1,448 GB free, so C:\guitar-ear-data has room.*
+1. **Disk:** *Answered 2 Dec 2026.* C: has 344 GB free and D: 1,448 GB free (runner check run 46779039292). **The owner chose D:** for all new separator data, cache and checkpoints, under `D:\guitar-ear-sep\` (see §2.3).
 2. **GuitarSet player 04:** the brief allows training on players 00–04. My default trains on 00–03 and keeps 04 as validation, because eval-v1 `dev` (the only clean place to tune) is built from player 04. Keep that default?
 3. **Out-of-domain check:** eval-v1 backing is Slakh-rendered, like our training data. May the owner use the locally held real-band benchmark clips for a listening check only (eval-only, off-repo, nothing derived stored), given the tension noted in LICENCES §7?
 4. **Weights hosting and licence:** publish `guitar-sep-v1.onnx` as a public release asset of this repo (needed by hosted eval; it will ship in the public extension anyway)? Under which licence (e.g. CC BY 4.0, MIT, or all rights reserved)?
