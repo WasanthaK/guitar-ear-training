@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Separator speed probe (P1, random weights)</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; color: #1d1d1f; }
+  h1 { font-size: 1.3rem; margin-bottom: .2rem; }
+  .muted { color: #666; }
+  fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 1rem 0; }
+  label { margin-right: 1rem; white-space: nowrap; }
+  button { font-size: 1rem; padding: .45rem 1.1rem; margin-right: .6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+  th, td { border-bottom: 1px solid #ddd; padding: .3rem .5rem; text-align: left; font-variant-numeric: tabular-nums; }
+  .pass { color: #0a7d32; font-weight: 600; } .fail { color: #b00020; font-weight: 600; }
+  pre { background: #f5f5f7; padding: .8rem; overflow: auto; max-height: 22rem; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Separator speed probe (P1, random weights)</h1>
+<p class="muted">docs/SEPARATOR_PLAN.md gate G1: 90 s of 22.05 kHz mono audio separated in ≤ 60 s with WASM multi-thread
+  and ≤ 120 s single-thread on a typical laptop. The models have random weights: this page measures speed only.</p>
+
+<div id="env" class="muted">checking environment…</div>
+
+<fieldset>
+  <legend>Jobs</legend>
+  <div id="models">loading model list…</div>
+  <p>
+    <label>WASM threads <input id="threads" value="1,4" size="6"></label>
+    <label><input type="checkbox" id="webgpu"> WebGPU (fp32 models)</label>
+    <label><input type="checkbox" id="dsp" checked> DSP self-check (no model)</label>
+  </p>
+  <button id="run">Run all</button>
+  <button id="download" disabled>Download results JSON</button>
+  <button id="clear">Clear results</button>
+</fieldset>
+
+<div id="status"></div>
+<table id="table" hidden>
+  <thead><tr><th>job</th><th>total s (90 s audio)</th><th>model s</th><th>median chunk ms</th><th>session s</th><th>MB</th><th>G1</th></tr></thead>
+  <tbody></tbody>
+</table>
+<pre id="log"></pre>
+
+<script type="module">
+// Dynamic import so a module load failure is reported to the headless driver instead of hanging it.
+let runJob, environment, webgpuInfo;
+try {
+  ({ runJob, environment, webgpuInfo } = await import('./bench.mjs'));
+} catch (error) {
+  window.__sepResult = { ok: false, error: `bench module failed to load: ${error?.message || error}` };
+  window.__sepDone = true;
+  document.getElementById('env').textContent = window.__sepResult.error;
+  throw error;
+}
+
+const KEY = 'sepBenchState.v1';
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+const log = msg => { logEl.textContent += `${new Date().toISOString().slice(11, 19)} ${msg}\n`; logEl.scrollTop = 1e9; };
+const loadState = () => JSON.parse(sessionStorage.getItem(KEY) || '{"queue":[],"results":[]}');
+const saveState = s => sessionStorage.setItem(KEY, JSON.stringify(s));
+const params = new URLSearchParams(location.search);
+
+function label(job) {
+  return job.mode === 'dsp' ? 'DSP self-check (STFT + iSTFT + OLA only)' : `${job.model} · ${job.ep}${job.ep === 'wasm' ? ` · ${job.threads} thr` : ''}`;
+}
+
+function g1(r) {
+  if (!r.ok || r.job.mode !== 'model') return '';
+  const limit = r.job.ep === 'wasm' && r.job.threads === 1 ? 120 : 60;
+  return r.totalSeconds <= limit ? `<span class="pass">≤ ${limit} s</span>` : `<span class="fail">> ${limit} s</span>`;
+}
+
+function render(results) {
+  const body = $('table').querySelector('tbody');
+  body.innerHTML = '';
+  for (const r of results) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = r.ok
+      ? `<td>${label(r.job)}</td><td>${r.totalSeconds}</td><td>${r.modelSeconds}</td><td>${r.chunkMsStats?.median ?? ''}</td>`
+        + `<td>${r.sessionCreateSeconds ?? ''}</td><td>${r.modelMB ?? ''}</td><td>${r.job.mode === 'dsp' ? `SNR ${r.reconstructionSnrDb} dB` : g1(r)}</td>`
+      : `<td>${label(r.job)}</td><td colspan="6" class="fail">${r.error}</td>`;
+    body.appendChild(tr);
+  }
+  $('table').hidden = !results.length;
+  $('download').disabled = !results.length;
+}
+
+async function showEnv() {
+  const env = environment();
+  const gpu = await webgpuInfo();
+  $('env').innerHTML = `crossOriginIsolated: <b>${env.crossOriginIsolated}</b> (needed for multi-thread WASM) · `
+    + `hardwareConcurrency: <b>${env.hardwareConcurrency}</b> · WebGPU: <b>${gpu.available ? `available (${gpu.vendor} ${gpu.architecture}${gpu.isFallbackAdapter ? ', software fallback' : ''})` : `unavailable (${gpu.reason})`}</b>`;
+  $('webgpu').checked = gpu.available && !gpu.isFallbackAdapter;
+  return { env, gpu };
+}
+
+async function showModels() {
+  const info = await (await fetch('/api/info', { cache: 'no-store' })).json();
+  if (!info.models.length) {
+    $('models').innerHTML = '<b class="fail">No models found.</b> Run the export command from README.md first, then reload.';
+    $('run').disabled = true;
+    return info;
+  }
+  $('models').innerHTML = info.models.map(m =>
+    `<label><input type="checkbox" class="model" value="${m.file}" checked> ${m.file} (${(m.bytes / 1e6).toFixed(2)} MB)</label>`).join(' ');
+  return info;
+}
+
+function buildQueue() {
+  const models = [...document.querySelectorAll('.model:checked')].map(e => e.value);
+  const threads = $('threads').value.split(',').map(s => parseInt(s, 10)).filter(n => n > 0);
+  const q = [];
+  if ($('dsp').checked) q.push({ mode: 'dsp' });
+  for (const model of models) for (const t of threads) q.push({ mode: 'model', model, ep: 'wasm', threads: t });
+  if ($('webgpu').checked) for (const model of models.filter(m => m.includes('fp32'))) q.push({ mode: 'model', model, ep: 'webgpu', threads: 1 });
+  return q;
+}
+
+async function runAndStore(job) {
+  try {
+    return await runJob(job, log);
+  } catch (error) {
+    return { job, ok: false, error: String(error?.message || error), env: environment() };
+  }
+}
+
+async function main() {
+  // Headless mode (run-headless.mjs): one job from the URL, result on window.
+  if (params.has('auto')) {
+    const job = params.get('mode') === 'dsp'
+      ? { mode: 'dsp' }
+      : { mode: 'model', model: params.get('model'), ep: params.get('ep') || 'wasm', threads: Number(params.get('threads') || 1) };
+    log(`headless job: ${label(job)}`);
+    window.__sepResult = await runAndStore(job);
+    window.__sepDone = true;
+    log(window.__sepResult.ok ? `done: total ${window.__sepResult.totalSeconds} s` : `error: ${window.__sepResult.error}`);
+    return;
+  }
+
+  const { env, gpu } = await showEnv();
+  const info = await showModels();
+  const state = loadState();
+  render(state.results);
+
+  if (params.has('job') && state.queue.length) {
+    const job = state.queue.shift();
+    $('status').textContent = `Running ${label(job)} — ${state.queue.length} job(s) left after this one. Keep this tab in front.`;
+    log(`job: ${label(job)}`);
+    const r = await runAndStore(job);
+    state.results.push(r);
+    saveState(state);
+    render(state.results);
+    if (state.queue.length) { location.replace(`${location.pathname}?job=${Date.now()}`); return; }
+    state.meta = { finishedAt: new Date().toISOString(), env, webgpu: gpu, ortVersion: info.ortVersion, exportReport: info.exportReport };
+    saveState(state);
+    $('status').textContent = 'All jobs done. Download the results JSON.';
+  }
+
+  $('run').onclick = () => {
+    const queue = buildQueue();
+    if (!queue.length) return;
+    saveState({ queue, results: [] });
+    location.replace(`${location.pathname}?job=${Date.now()}`);
+  };
+  $('clear').onclick = () => { sessionStorage.removeItem(KEY); location.replace(location.pathname); };
+  $('download').onclick = () => {
+    const s = loadState();
+    const blob = new Blob([JSON.stringify({ source: 'browser-page', meta: s.meta ?? { env, webgpu: gpu, ortVersion: info.ortVersion }, runs: s.results }, null, 2)], { type: 'application/json' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `sep-speed-${new Date().toISOString().slice(0, 19).replace(/:/g, '')}.json` });
+    a.click();
+  };
+}
+
+main().catch(error => { log(`fatal: ${error?.stack || error}`); window.__sepResult = { ok: false, error: String(error) }; window.__sepDone = true; });
+</script>
+</body>
+</html>
