@@ -1,0 +1,7 @@
+# Separator data prep, phase P0 (docs/SEPARATOR_PLAN.md 2.3): download_slakh.py,
+# download_guitar_techs.py, prepare_sep_cache.py. No torch needed for P0.
+# Pins chosen to have wheels for CPython 3.10-3.12 on Windows x64 (the PC runner venv).
+numpy==2.2.6
+scipy==1.15.3
+soundfile==0.13.1
+PyYAML==6.0.2
