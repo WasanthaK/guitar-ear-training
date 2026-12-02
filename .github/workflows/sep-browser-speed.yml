@@ -1,0 +1,134 @@
+name: Separator browser speed probe (P1, G1)
+
+# docs/SEPARATOR_PLAN.md section 6 P1 / gate G1: random-weight separator exported to ONNX
+# (fp32 + int8 dynamic) and timed in headless Chrome with onnxruntime-web 1.29.0 (as in the
+# extension) on 90 s of synthetic 22.05 kHz mono audio. Manual-only (repo policy S2-01),
+# GitHub-hosted runner, no secrets. Uploads JSON results only (no models, no audio).
+on:
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: 'Model presets, comma-separated (c = plan 3.2, c_ftx = frequency transformer, c_small)'
+        default: 'c,c_ftx,c_small'
+        required: true
+      threads:
+        description: 'WASM thread counts, comma-separated'
+        default: '1,4'
+        required: true
+      laptop_factor_range:
+        description: 'Assumed laptop speed vs this runner, "lo,hi" (only for the labelled scaled estimate)'
+        default: '0.7,1.5'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sep-browser-speed
+  cancel-in-progress: false
+
+env:
+  TORCH_VERSION: '2.5.1'
+  ONNX_VERSION: '1.17.0'
+  ONNXRUNTIME_VERSION: '1.20.1'
+  NUMPY_VERSION: '1.26.4'
+  PYTEST_VERSION: '8.3.4'
+  # onnxruntime-web 1.29.0, fft.js 4.0.4 and puppeteer 25.8.0 (with its own pinned Chrome for
+  # Testing) are pinned in bench/separator/package.json.
+
+jobs:
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate inputs
+        env:
+          VARIANTS: ${{ inputs.variants }}
+          THREADS: ${{ inputs.threads }}
+          FACTOR: ${{ inputs.laptop_factor_range }}
+        run: |
+          [[ "$VARIANTS" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]] || { echo "::error::bad variants: $VARIANTS"; exit 1; }
+          [[ "$THREADS" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "::error::bad threads: $THREADS"; exit 1; }
+          [[ "$FACTOR" =~ ^[0-9.]+,[0-9.]+$ ]] || { echo "::error::bad laptop_factor_range: $FACTOR"; exit 1; }
+          echo "Runner: $(nproc) logical CPUs, $(free -g | awk '/Mem:/{print $2}') GB RAM, $(lscpu | sed -n 's/^Model name:\s*//p')"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install CPU torch, onnx, onnxruntime (pinned)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "torch==$TORCH_VERSION" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "numpy==$NUMPY_VERSION" "onnx==$ONNX_VERSION" \
+            "onnxruntime==$ONNXRUNTIME_VERSION" "pytest==$PYTEST_VERSION"
+          python -c "import torch, onnx, onnxruntime; print('torch', torch.__version__, 'onnx', onnx.__version__, 'onnxruntime', onnxruntime.__version__)"
+
+      - name: Python tests (shapes, param counts, deterministic export, chunking maths)
+        run: python -m pytest -v guitar_ear/separator
+
+      - name: Parameter and MAC counts
+        run: python guitar_ear/separator/model.py --count | tee "$RUNNER_TEMP/count.log"
+
+      - name: Export random-weight ONNX (fp32 + int8 dynamic, opset 17, ORT CPU parity)
+        env:
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          python guitar_ear/separator/export_onnx.py --variant "$VARIANTS" --out-dir bench/separator/models \
+            | tee "$RUNNER_TEMP/export.log"
+
+      - name: Install bench dependencies (onnxruntime-web, fft.js, puppeteer + its Chrome)
+        working-directory: bench/separator
+        run: |
+          npm install --no-audit --no-fund
+          node -e "for (const p of ['onnxruntime-web','fft.js','puppeteer']) console.log(p, require('./node_modules/'+p+'/package.json').version)"
+          ls node_modules/onnxruntime-web/dist | grep -E '^ort(-wasm)?.*\.(mjs|wasm)$'
+
+      - name: Node tests (chunking maths vs Python fixture, STFT, G1 arithmetic)
+        working-directory: bench/separator
+        run: npm test
+
+      - name: Allow Chrome's sandbox (Ubuntu 24.04 AppArmor user-namespace restriction)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Run the speed probe in headless Chrome
+        working-directory: bench/separator
+        env:
+          THREADS: ${{ inputs.threads }}
+          SEP_LAPTOP_FACTOR_RANGE: ${{ inputs.laptop_factor_range }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sep-results"
+          node run-headless.mjs --threads "$THREADS" --timeout-min 25 \
+            --out "$RUNNER_TEMP/sep-results/results.json" | tee "$RUNNER_TEMP/bench.log"
+          cp models/export_report.json "$RUNNER_TEMP/sep-results/export_report.json"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## Separator browser speed probe (random weights, 90 s audio)'
+            echo
+            echo 'Raw numbers are from this GitHub-hosted runner (4 vCPU server, headless Chrome), not a laptop.'
+            echo 'Lines marked SCALED are estimates under the stated assumption; the owner laptop run (bench/separator/README.md) decides G1.'
+            echo
+            echo '```'
+            grep -hE '^(SEP_MODEL|SEP_EXPORT|SEP_MODEL_SIZE)' "$RUNNER_TEMP"/*.log 2>/dev/null || true
+            grep -hE '^(SEP_ENV|SEP_WEBGPU|SEP_BENCH|G1|SCALED|WARNING|SEP_FAILED)' "$RUNNER_TEMP/bench.log" 2>/dev/null || echo 'bench did not run'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results (JSON only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sep-browser-speed-results
+          path: |
+            ${{ runner.temp }}/sep-results/*.json
+          if-no-files-found: warn
+          retention-days: 30

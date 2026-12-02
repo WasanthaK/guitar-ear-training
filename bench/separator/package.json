@@ -1,0 +1,22 @@
+{
+  "name": "guitar-ear-separator-speed-probe",
+  "private": true,
+  "version": "0.1.0",
+  "description": "P1 browser speed probe for the guitar separator (docs/SEPARATOR_PLAN.md, gate G1). Random weights.",
+  "type": "module",
+  "scripts": {
+    "serve": "node serve.mjs",
+    "bench:headless": "node run-headless.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "fft.js": "4.0.4",
+    "onnxruntime-web": "1.29.0"
+  },
+  "devDependencies": {
+    "puppeteer": "25.8.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
