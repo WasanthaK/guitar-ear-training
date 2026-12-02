@@ -636,3 +636,117 @@ def test_guitar_techs_constants():
     assert len(dgt.EXPECTED_FILES) == 9
     assert all(len(v) == 32 and int(v, 16) >= 0 for v in dgt.EXPECTED_FILES.values())
     assert dl.RECORD_ID == 4599666 and dl.EXPECTED_MD5 == 'f4b71b6c45ac9b506f59788456b3f0c4'
+
+
+# --- resilience: progress-aware retries and parallel segments (fix after run 46806547446) ---
+
+def make_range_opener(payload: bytes, drop_every: int | None = None, honour_bounded: bool = True,
+                      max_drops: int = 10**9):
+    """Serves `bytes=a-` and `bytes=a-b` ranges; drops each connection after `drop_every` bytes."""
+    state = {'drops': 0, 'calls': []}
+    lock = __import__('threading').Lock()
+
+    def opener(req):
+        rng = req.headers.get('Range')
+        with lock:
+            state['calls'].append(rng)
+        if rng is None:
+            with lock:
+                drop = drop_every if (drop_every is not None and state['drops'] < max_drops) else None
+                if drop is not None:
+                    state['drops'] += 1
+            return FakeResponse(payload, 200, drop)
+        a, _, b = rng.split('=')[1].partition('-')
+        start = int(a)
+        end = int(b) + 1 if b else len(payload)
+        if b and not honour_bounded:
+            return FakeResponse(payload, 200, None)
+        with lock:
+            drop = drop_every if (drop_every is not None and state['drops'] < max_drops) else None
+            if drop is not None and end - start > drop:
+                state['drops'] += 1
+            else:
+                drop = None
+        return FakeResponse(payload[start:end], 206, drop)
+    return opener, state
+
+
+def test_retries_do_not_count_attempts_that_made_progress(tmp_path):
+    payload = bytes(range(256)) * 20000  # ~5 MB
+    md5 = hashlib.md5(payload).hexdigest()
+    opener, state = make_range_opener(payload, drop_every=300_000)  # ~17 drops, retries=3
+    target = tmp_path / 'f.tar.gz'
+    assert dl.resumable_download('http://x/f', target, md5, len(payload), retries=3, opener=opener,
+                                 sleep=lambda s: None) == md5
+    assert state['drops'] > 3 and target.read_bytes() == payload
+
+
+def test_gives_up_after_consecutive_stalls(tmp_path):
+    payload = b'x' * 1_000_000
+
+    def opener(req):
+        return FakeResponse(payload, 206 if req.headers.get('Range') else 200, fail_after=0)
+    with pytest.raises(ConnectionResetError):
+        dl.resumable_download('http://x/f', tmp_path / 'f', None, len(payload), retries=3, opener=opener,
+                              sleep=lambda s: None)
+
+
+@pytest.mark.parametrize('connections', [2, 4])
+def test_parallel_download_resumes_existing_part(tmp_path, connections, monkeypatch):
+    monkeypatch.setattr(dl, 'CHUNK', 64 * 1024)
+    payload = bytes((i * 7) % 251 for i in range(3_000_000))
+    md5 = hashlib.md5(payload).hexdigest()
+    target = tmp_path / 'f.tar.gz'
+    part = tmp_path / 'f.tar.gz.part'
+    part.write_bytes(payload[:700_000])  # what an earlier single-stream run left behind
+    monkeypatch.setattr(dl, '_load_or_make_plan', _small_plan(dl._load_or_make_plan))
+    opener, state = make_range_opener(payload, drop_every=200_000)
+    assert dl.resumable_download('http://x/f', target, md5, len(payload), retries=3, opener=opener,
+                                 sleep=lambda s: None, connections=connections) == md5
+    assert target.read_bytes() == payload
+    assert not list(tmp_path.glob('*.seg*')) and not (tmp_path / 'f.tar.gz.part.plan.json').exists()
+    first_ranges = [c for c in state['calls'] if c]
+    assert any(c.startswith('bytes=700000-') for c in first_ranges)  # kept the 700 kB already on disk
+
+
+def _small_plan(real):
+    """Lift the 256 MiB minimum segment size so the tests can split a few MB."""
+    def plan(part, total, connections):
+        plan_file = dl._plan_path(part)
+        if plan_file.exists():
+            return real(part, total, connections)
+        have = dl._file_size(part)
+        step = (total - have) // connections
+        bounds = [have + i * step for i in range(connections)] + [total]
+        segs = [[0, bounds[1]]] + [[bounds[i], bounds[i + 1]] for i in range(1, connections)]
+        plan_file.write_text(__import__('json').dumps({'total': total, 'segments': segs}), encoding='utf-8')
+        return segs
+    return plan
+
+
+def test_parallel_join_survives_interruption(tmp_path, monkeypatch):
+    payload = bytes((i * 13) % 251 for i in range(2_000_000))
+    md5 = hashlib.md5(payload).hexdigest()
+    target = tmp_path / 'f.tar.gz'
+    part = tmp_path / 'f.tar.gz.part'
+    monkeypatch.setattr(dl, '_load_or_make_plan', _small_plan(dl._load_or_make_plan))
+    segs = dl._load_or_make_plan(part, len(payload), 3)
+    # Simulate: all segments downloaded, join interrupted half-way through segment 2's copy.
+    part.write_bytes(payload[:segs[1][0] + 1234])
+    for k in (1, 2):
+        dl._seg_path(part, k).write_bytes(payload[segs[k][0]:segs[k][1]])
+    opener, _ = make_range_opener(payload)
+    assert dl.resumable_download('http://x/f', target, md5, len(payload), retries=2, opener=opener,
+                                 sleep=lambda s: None, connections=3) == md5
+    assert target.read_bytes() == payload
+
+
+def test_parallel_falls_back_when_bounded_range_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr(dl, '_load_or_make_plan', _small_plan(dl._load_or_make_plan))
+    payload = bytes(range(256)) * 4000
+    md5 = hashlib.md5(payload).hexdigest()
+    opener, _ = make_range_opener(payload, honour_bounded=False)
+    target = tmp_path / 'f'
+    assert dl.resumable_download('http://x/f', target, md5, len(payload), retries=2, opener=opener,
+                                 sleep=lambda s: None, connections=4) == md5
+    assert target.read_bytes() == payload and not list(tmp_path.glob('*.seg*'))
