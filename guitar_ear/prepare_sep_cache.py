@@ -449,15 +449,36 @@ def slakh_out_dir(cache: Path, split: str, track_id: str) -> Path:
     return cache / 'slakh' / split / track_id
 
 
-def iter_slakh_tar(tar_path: Path, spool_root: Path, decide: Callable[[str, str], str]) -> Iterator[SpooledTrack]:
+def _expected_stems(meta_path: Path) -> set[str] | None:
+    """Stem ids the archive should contain for this track (rendered ones), or None if unreadable."""
+    try:
+        stems = parse_metadata(meta_path.read_text(encoding='utf-8')).get('stems') or {}
+    except Exception:
+        return None
+    return {sid for sid, info in stems.items() if (info or {}).get('audio_rendered') is not False}
+
+
+def iter_slakh_tar(tar_path: Path, spool_root: Path, decide: Callable[[str, str], str],
+                   stats: Counter | None = None) -> Iterator[SpooledTrack]:
     """Stream the archive once; spool metadata.yaml + stems of each kept track, yield it when complete.
 
-    `decide(split_dir, track_id)` returns '' to keep, or a skip reason. Members of one track
-    must be contiguous in the archive (true for tar archives written by a directory walk);
-    otherwise this raises rather than silently producing a partial track.
+    `decide(split_dir, track_id)` returns '' to keep, or a skip reason; it is called once per track.
+    The Slakh2100-redux archive does NOT keep a track's members together (e.g. metadata.yaml of a
+    track can come long after its stems), so a track is yielded as soon as its metadata.yaml and every
+    rendered stem it lists are spooled. Tracks still incomplete at the end of the archive are yielded
+    then, and the worker reports what is missing (no done marker if metadata.yaml never arrived).
     """
+    stats = stats if stats is not None else Counter()
+    open_tracks: dict[str, SpooledTrack] = {}
+    have: dict[str, set[str]] = {}
+    expected: dict[str, set[str] | None] = {}
     finished: set[str] = set()
-    current: SpooledTrack | None = None
+    last_key = ''
+
+    def complete(key: str) -> bool:
+        exp = expected.get(key)
+        return exp is not None and exp <= have[key]
+
     with tarfile.open(tar_path, mode='r|*') as tf:
         for member in tf:
             info = classify_member(member.name)
@@ -465,12 +486,18 @@ def iter_slakh_tar(tar_path: Path, spool_root: Path, decide: Callable[[str, str]
                 continue
             split_dir, track_id, rel = info
             key = f'{split_dir}/{track_id}'
-            if current is None or f'{current.split_dir}/{current.track_id}' != key:
-                if current is not None:
-                    finished.add(f'{current.split_dir}/{current.track_id}')
-                    yield current
-                if key in finished:
-                    raise RuntimeError(f'archive members of {key} are not contiguous; cannot stream safely')
+            if key != last_key:
+                if key in open_tracks or key in finished:
+                    stats['interleaved_returns'] += 1
+                last_key = key
+            if key in finished:
+                if member.isfile() and (rel == 'metadata.yaml' or
+                                        (rel.startswith('stems/') and STEM_RE.match(rel[len('stems/'):]))):
+                    stats['late_members_ignored'] += 1
+                    log(f'WARNING {key}: {rel} arrived after the track was complete; ignored')
+                continue
+            current = open_tracks.get(key)
+            if current is None:
                 reason = decide(split_dir, track_id)
                 spool = None
                 if not reason:
@@ -478,7 +505,13 @@ def iter_slakh_tar(tar_path: Path, spool_root: Path, decide: Callable[[str, str]
                     shutil.rmtree(spool, ignore_errors=True)
                     (spool / 'stems').mkdir(parents=True)
                 current = SpooledTrack(split_dir, track_id, spool, reason)
-            if current.spool is None or not member.isfile():
+                if spool is None:
+                    finished.add(key)  # skipped: nothing to spool, later members are irrelevant
+                    yield current
+                    continue
+                open_tracks[key] = current
+                have[key] = set()
+            if not member.isfile():
                 continue
             if rel == 'metadata.yaml':
                 dest = current.spool / 'metadata.yaml'
@@ -491,8 +524,19 @@ def iter_slakh_tar(tar_path: Path, spool_root: Path, decide: Callable[[str, str]
                 continue
             with dest.open('wb') as handle:
                 shutil.copyfileobj(src, handle, 4 * 1024 * 1024)
-        if current is not None:
-            yield current
+            if rel == 'metadata.yaml':
+                expected[key] = _expected_stems(dest)
+            else:
+                have[key].add(PurePosixPath(rel).stem)
+            if complete(key):
+                finished.add(key)
+                yield open_tracks.pop(key)
+        for key in list(open_tracks):
+            stats['incomplete_at_end'] += 1
+            log(f'WARNING {key}: incomplete at end of archive (metadata.yaml '
+                f'{"present" if key in expected else "missing"}); processing what arrived')
+            finished.add(key)
+            yield open_tracks.pop(key)
 
 
 def run_pool(tasks: Iterable[tuple[Callable, tuple]], workers: int, on_result: Callable[[Any], None],
@@ -539,6 +583,7 @@ def prepare_slakh(tar_path: Path, cache: Path, tmp: Path, workers: int, excluded
     excluded_found: dict[str, str] = {}
     omitted: list[str] = []
     failures: dict[str, str] = {}
+    stream_stats: Counter = Counter()
     started = time.monotonic()
 
     def decide(split_dir: str, track_id: str) -> str:
@@ -553,13 +598,22 @@ def prepare_slakh(tar_path: Path, cache: Path, tmp: Path, workers: int, excluded
             excluded_found[track_id] = split_dir
             log(f'EXCLUDED {track_id} (eval-v1 backing) found in {split_dir}/; skipped')
             return 'excluded'
-        if (slakh_out_dir(cache, split_dir, track_id) / 'done.json').exists():
-            counts['resumed_done'] += 1
-            return 'done'
+        done = slakh_out_dir(cache, split_dir, track_id) / 'done.json'
+        if done.exists():
+            try:
+                partial = bool(json.loads(done.read_text(encoding='utf-8')).get('missing_stem_files'))
+            except (OSError, ValueError):
+                partial = True
+            if not partial:
+                counts['resumed_done'] += 1
+                return 'done'
+            counts['redo_partial'] += 1
+            done.unlink(missing_ok=True)
+            log(f'{track_id}: earlier output had missing stems; reprocessing')
         return ''
 
     def tasks() -> Iterator[tuple[Callable, tuple]]:
-        for item in iter_slakh_tar(tar_path, spool_root, decide):
+        for item in iter_slakh_tar(tar_path, spool_root, decide, stream_stats):
             if item.spool is None:
                 continue
             out = slakh_out_dir(cache, item.split_dir, item.track_id)
@@ -592,6 +646,7 @@ def prepare_slakh(tar_path: Path, cache: Path, tmp: Path, workers: int, excluded
         'excluded_found': {t: excluded_found.get(t) for t in sorted(excluded_ids)},
         'processed_this_run': {k: v for k, v in sorted(counts.items()) if not k.startswith('seen:')},
         'failures': failures,
+        'archive_order': dict(stream_stats),
     }
     _write_json_atomic(cache / 'slakh' / '_stream_state.json', state)
     for t in sorted(excluded_ids):
