@@ -750,3 +750,78 @@ def test_parallel_falls_back_when_bounded_range_ignored(tmp_path, monkeypatch):
     assert dl.resumable_download('http://x/f', target, md5, len(payload), retries=2, opener=opener,
                                  sleep=lambda s: None, connections=4) == md5
     assert target.read_bytes() == payload and not list(tmp_path.glob('*.seg*'))
+
+
+# --- archive order: the real Slakh2100-redux tar interleaves tracks (run 47018118884) ---
+
+def make_interleaved_slakh_tar(path: Path) -> Path:
+    """Track00001's stems, then Track00002 fully, then Track00001's metadata and last stem,
+    then the excluded Track00018 split around a Track00002 MIDI file."""
+    def members(split_dir, track, uuid):
+        base = f'slakh2100_flac_redux/{split_dir}/{track}'
+        out = []
+        for sid, info in STD_STEMS.items():
+            if info.get('audio_rendered') is False:
+                continue
+            out.append((f'{base}/stems/{sid}.wav',
+                        wav_bytes(tone(STEM_FREQ.get(sid, 500.0), SECONDS, SR_SRC), SR_SRC)))
+        out.append((f'{base}/MIDI/S00.mid', b'MThd'))
+        out.append((f'{base}/metadata.yaml', metadata_yaml(uuid, STD_STEMS).encode('utf-8')))
+        return out
+    t1 = members('train', 'Track00001', 'uuid-a')
+    t2 = members('validation', 'Track00002', 'uuid-b')
+    t18 = members('train', 'Track00018', 'uuid-eval18')
+    order = t1[:4] + t2[:3] + t18[:2] + t2[3:] + t1[4:] + t18[2:]
+    with tarfile.open(path, 'w:gz') as tf:
+        for name, data in order:
+            add_bytes(tf, name, data)
+    return path
+
+
+def test_slakh_interleaved_archive_is_streamed_completely(tmp_path):
+    root = tmp_path / 'data'
+    root.mkdir()
+    tar = make_interleaved_slakh_tar(tmp_path / 'slakh.tar.gz')
+    rc = run_main(['--data-root', str(root), '--slakh-tar', str(tar), '--sources', 'slakh', '--skip-tar-md5-check'])
+    assert rc == 0
+    cache = root / 'cache22k'
+    for split, track in (('train', 'Track00001'), ('validation', 'Track00002')):
+        done = json.loads((cache / 'slakh' / split / track / 'done.json').read_text())
+        assert done['status'] == 'ok' and done['missing_stem_files'] == []
+        assert done['stems_by_group']['guitar'] == ['S00', 'S07']
+    assert not (cache / 'slakh' / 'train' / 'Track00018').exists()
+    state = json.loads((cache / 'slakh' / '_stream_state.json').read_text())
+    assert state['failures'] == {}
+    assert state['archive_order'].get('interleaved_returns', 0) >= 2
+    assert state['archive_order'].get('incomplete_at_end', 0) == 0
+    assert state['tracks_seen_per_dir']['train'] == 2 and state['tracks_seen_per_dir']['validation'] == 1
+
+
+def test_partial_done_marker_from_old_streamer_is_reprocessed(slakh_env, monkeypatch):
+    root, tar = slakh_env
+    args = ['--data-root', str(root), '--slakh-tar', str(tar), '--sources', 'slakh', '--skip-tar-md5-check']
+    assert run_main(args) == 0
+    marker = root / 'cache22k' / 'slakh' / 'train' / 'Track00001' / 'done.json'
+    row = json.loads(marker.read_text())
+    row['missing_stem_files'] = ['S07']  # what the old contiguous-only streamer could leave behind
+    marker.write_text(json.dumps(row))
+    calls = []
+    real = psc.process_slakh_track
+    monkeypatch.setattr(psc, 'process_slakh_track', lambda *a, **k: (calls.append(a[2]), real(*a, **k))[1])
+    assert run_main(args) == 0
+    assert calls == ['Track00001']
+    assert json.loads(marker.read_text())['missing_stem_files'] == []
+
+
+def test_track_without_metadata_fails_at_end_of_archive(tmp_path):
+    path = tmp_path / 'slakh.tar.gz'
+    base = 'slakh2100_flac_redux/train/Track00001'
+    with tarfile.open(path, 'w:gz') as tf:
+        add_bytes(tf, f'{base}/stems/S00.wav', wav_bytes(tone(330.0, SECONDS, SR_SRC), SR_SRC))
+    root = tmp_path / 'data'
+    root.mkdir()
+    rc = run_main(['--data-root', str(root), '--slakh-tar', str(path), '--sources', 'slakh', '--skip-tar-md5-check'])
+    assert rc == 1
+    state = json.loads((root / 'cache22k' / 'slakh' / '_stream_state.json').read_text())
+    assert 'metadata.yaml missing' in state['failures']['Track00001']
+    assert state['archive_order']['incomplete_at_end'] == 1
