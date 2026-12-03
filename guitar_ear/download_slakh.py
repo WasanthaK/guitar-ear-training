@@ -13,7 +13,9 @@ The same URL and md5 are used by mirdata's slakh loader (remote `slakh2100-redux
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
+import threading
 import json
 import os
 import shutil
@@ -171,9 +173,162 @@ def _fetch_range(url: str, part: Path, expected_size: int | None,
         raise IOError(f'short read: have {final} of {total} bytes')
 
 
+class RangeNotHonoured(IOError):
+    """The server answered a bounded Range request with a full (HTTP 200) response."""
+
+
+def retry_while_progressing(action: Callable[[], object], progress: Callable[[], int], what: str,
+                            retries: int, sleep: Callable[[float], None] = time.sleep,
+                            base_wait: float = 30.0, progress_wait: float = 10.0) -> object:
+    """Call `action` until it succeeds. A failed attempt that still moved `progress()` forward
+    does not count against the budget; only `retries` failures IN A ROW with no progress give up.
+    (Zenodo drops long connections every few hundred MB; those are not real failures.)"""
+    stalls = 0
+    attempt = 0
+    while True:
+        attempt += 1
+        before = progress()
+        try:
+            return action()
+        except RangeNotHonoured:
+            raise
+        except Exception as exc:  # network errors, HTTP 429/5xx, truncated reads
+            moved = progress() - before
+            if moved > 0:
+                stalls = 0
+                wait = progress_wait
+            else:
+                stalls += 1
+                if stalls >= retries:
+                    raise
+                wait = min(600.0, base_wait * stalls)
+            log(f'{what} interrupted after {moved / 1024**2:.0f} MiB ({type(exc).__name__}: {exc}); '
+                f'attempt {attempt}, stalls in a row {stalls}/{retries}; retrying in {wait:.0f} s')
+            sleep(wait)
+
+
+def _file_size(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
+
+
+_log_lock = threading.Lock()
+
+
+def _fetch_segment(url: str, path: Path, base: int, end_excl: int,
+                   opener: Callable[[urllib.request.Request], object], label: str) -> None:
+    """One attempt: `path` holds bytes [base, base + size) of the remote file; append up to end_excl."""
+    have = _file_size(path)
+    pos = base + have
+    if pos > end_excl:
+        raise IOError(f'{label}: {path.name} is larger than its range ({pos} > {end_excl}); delete it and rerun')
+    if pos == end_excl:
+        return
+    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Range': f'bytes={pos}-{end_excl - 1}'})
+    with opener(req) as response:  # type: ignore[attr-defined]
+        status = getattr(response, 'status', None) or response.getcode()
+        if status != 206:
+            raise RangeNotHonoured(f'{label}: server ignored a bounded Range (HTTP {status})')
+        copied = pos
+        next_log = (copied // LOG_EVERY_BYTES + 1) * LOG_EVERY_BYTES
+        started = time.monotonic()
+        with path.open('ab') as handle:
+            while copied < end_excl:
+                chunk = response.read(min(CHUNK, end_excl - copied))
+                if not chunk:
+                    break
+                handle.write(chunk)
+                copied += len(chunk)
+                if copied >= next_log:
+                    rate = (copied - pos) / max(1e-6, time.monotonic() - started) / 1024**2
+                    with _log_lock:
+                        log(f'{label}: {(copied - base) / 1024**3:.1f}/{(end_excl - base) / 1024**3:.1f} GiB '
+                            f'({rate:.1f} MiB/s)')
+                    next_log += LOG_EVERY_BYTES
+    if base + _file_size(path) != end_excl:
+        raise IOError(f'{label}: short read: have {base + _file_size(path)} of {end_excl} bytes')
+
+
+def _plan_path(part: Path) -> Path:
+    return part.with_name(part.name + '.plan.json')
+
+
+def _seg_path(part: Path, index: int) -> Path:
+    return part.with_name(f'{part.name}.seg{index}')
+
+
+def _load_or_make_plan(part: Path, total: int, connections: int) -> list[list[int]]:
+    """Contiguous [start, end) ranges; range 0 lives in `part` itself (from byte 0), range k>=1 in part.segK.
+    The plan is saved so a restarted run reuses the same boundaries (and the bytes already fetched)."""
+    plan_file = _plan_path(part)
+    if plan_file.exists():
+        try:
+            plan = json.loads(plan_file.read_text(encoding='utf-8'))
+            if plan.get('total') == total and plan.get('segments'):
+                return plan['segments']
+        except (OSError, ValueError):
+            pass
+        log('ignoring an unreadable or stale segment plan')
+    have = _file_size(part)
+    remaining = total - have
+    n = max(1, min(connections, remaining // (256 * 1024**2) or 1))  # no segment smaller than 256 MiB
+    step = remaining // n
+    bounds = [have + i * step for i in range(n)] + [total]
+    segments = [[0, bounds[1]]] + [[bounds[i], bounds[i + 1]] for i in range(1, n)]
+    plan_file.write_text(json.dumps({'total': total, 'segments': segments}, indent=2) + '\n', encoding='utf-8')
+    log(f'parallel plan: {n} connection(s) for the remaining {remaining / 1024**3:.1f} GiB '
+        f'(already have {have / 1024**3:.1f} GiB)')
+    return segments
+
+
+def _parallel_fetch(url: str, part: Path, total: int, connections: int, retries: int,
+                    opener: Callable, sleep: Callable[[float], None]) -> None:
+    segments = _load_or_make_plan(part, total, connections)
+    merged_upto = _file_size(part)  # bytes already contiguous in `part`
+
+    def job(index: int) -> None:
+        start, end = segments[index]
+        if index > 0 and merged_upto >= end:
+            return  # already merged into `part` by an earlier run
+        path = part if index == 0 else _seg_path(part, index)
+        base = 0 if index == 0 else start
+        if index == 0 and _file_size(part) >= end:
+            return
+        label = f'segment {index + 1}/{len(segments)}'
+        retry_while_progressing(lambda: _fetch_segment(url, path, base, end, opener, label),
+                                lambda: _file_size(path), f'download {label}', retries, sleep=sleep)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(segments)) as pool:
+        futures = [pool.submit(job, i) for i in range(len(segments))]
+        errors = [f.exception() for f in futures]
+    errors = [e for e in errors if e is not None]
+    if errors:
+        raise errors[0]
+
+    # Join: append each finished segment to `part` in order. Safe to interrupt and rerun.
+    for index in range(1, len(segments)):
+        start, end = segments[index]
+        seg = _seg_path(part, index)
+        size = _file_size(part)
+        if size >= end:
+            seg.unlink(missing_ok=True)
+            continue
+        if size != start:
+            if size < start:
+                raise IOError(f'cannot join: {part.name} has {size} bytes, segment {index + 1} starts at {start}')
+            with part.open('r+b') as handle:  # an earlier join was interrupted mid-copy
+                handle.truncate(start)
+        with part.open('ab') as out, seg.open('rb') as src:
+            shutil.copyfileobj(src, out, CHUNK)
+        seg.unlink()
+        log(f'joined segment {index + 1}/{len(segments)}')
+    if _file_size(part) != total:
+        raise IOError(f'joined file has {_file_size(part)} bytes, expected {total}')
+    _plan_path(part).unlink(missing_ok=True)
+
+
 def resumable_download(url: str, target: Path, expected_md5: str | None, expected_size: int | None = None,
                        retries: int = 8, opener: Callable | None = None,
-                       sleep: Callable[[float], None] = time.sleep) -> str:
+                       sleep: Callable[[float], None] = time.sleep, connections: int = 1) -> str:
     """Download `url` to `target` via `target.part`, resuming across attempts and runs.
 
     Returns the md5 of the finished file. On md5 mismatch the file is deleted and an error raised.
@@ -183,8 +338,19 @@ def resumable_download(url: str, target: Path, expected_md5: str | None, expecte
             return urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + '.part')
-    with_retries(lambda: _fetch_range(url, part, expected_size, opener), f'download {target.name}',
-                 retries, sleep=sleep)
+    done = False
+    if connections > 1 and expected_size:
+        try:
+            _parallel_fetch(url, part, expected_size, connections, retries, opener, sleep)
+            done = True
+        except RangeNotHonoured as exc:
+            log(f'{exc}; falling back to a single connection')
+            for leftover in part.parent.glob(part.name + '.seg*'):
+                leftover.unlink()
+            _plan_path(part).unlink(missing_ok=True)
+    if not done:
+        retry_while_progressing(lambda: _fetch_range(url, part, expected_size, opener),
+                                lambda: _file_size(part), f'download {target.name}', retries, sleep=sleep)
     log(f'download complete: {part.stat().st_size} bytes; verifying md5')
     actual = md5_file(part, progress=True)
     if expected_md5 and actual != expected_md5.lower():
@@ -210,7 +376,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument('--skip-if-present', action='store_true',
                    help='do nothing if the archive exists and was md5-verified before (sidecar), '
                         'else verify it once')
-    p.add_argument('--retries', type=int, default=8, help='attempts per stage (download resumes between them)')
+    p.add_argument('--retries', type=int, default=8,
+                   help='give up after this many failed attempts IN A ROW that made no progress '
+                        '(attempts that downloaded something do not count)')
+    p.add_argument('--connections', type=int, default=4,
+                   help='parallel HTTP Range connections for the remaining bytes (Zenodo throttles each '
+                        'connection to ~1 MiB/s); 1 = single stream')
     p.add_argument('--url', default=None, help='override the download URL (testing/mirrors); md5 still enforced')
     return p.parse_args(argv)
 
@@ -251,9 +422,10 @@ def main(argv: list[str] | None = None) -> int:
             url = FALLBACK_URL
     part = target.with_name(target.name + '.part')
     have = part.stat().st_size if part.exists() else 0
+    have += sum(p.stat().st_size for p in out.glob(part.name + '.seg*'))
     check_free_space(out, (size or APPROX_BYTES) - have + 2 * 1024**3)
     log(f'downloading {url} -> {target} (expected size {size}, md5 {md5})')
-    resumable_download(url, target, md5, size, retries=args.retries)
+    resumable_download(url, target, md5, size, retries=args.retries, connections=max(1, args.connections))
     return 0
 
 
