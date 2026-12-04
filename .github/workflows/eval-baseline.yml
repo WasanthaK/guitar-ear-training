@@ -41,10 +41,14 @@ on:
         type: string
         default: ''
       separate:
-        description: 'none = baseline. htdemucs_6s = run the CLI on the Demucs guitar stem (research only, SEPARATION_OPTIONS.md 7-8); label must name htdemucs6s'
+        description: 'none = baseline. htdemucs_6s = Demucs guitar stem (research only; label must name htdemucs6s). guitar_sep_v1_int8/fp32 = our separator from the sep_release (label must name gsep)'
         type: choice
-        options: [none, htdemucs_6s]
+        options: [none, htdemucs_6s, guitar_sep_v1_int8, guitar_sep_v1_fp32]
         default: none
+      sep_release:
+        description: 'guitar_sep_v1_* only: release tag of this repo holding the ONNX files + SHA256SUMS'
+        type: string
+        default: sep-v1-pilot
 
 permissions:
   contents: read
@@ -68,6 +72,10 @@ env:
   TORCH_VERSION: '2.5.1'
   SOUNDFILE_VERSION: '0.12.1'
   SEPARATION_MAX_SHARDS: '12'
+  # separate=guitar_sep_v1_* only (pinned; recorded in hosted.json `separation`)
+  ONNXRUNTIME_VERSION: '1.20.1'
+  GSEP_NUMPY_VERSION: '2.2.6'
+  GSEP_SCIPY_VERSION: '1.15.3'
   BASELINE_DIR: docs/benchmarks/2026-12-01-baseline-phase2d-hosted
 
 jobs:
@@ -88,6 +96,7 @@ jobs:
           MAX_CLIPS: ${{ inputs.max_clips }}
           SETS: ${{ inputs.sets }}
           SEPARATE: ${{ inputs.separate }}
+          SEP_RELEASE: ${{ inputs.sep_release }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           if ! [[ "$LABEL" =~ ^[a-z0-9-]+$ ]]; then fail "label must match [a-z0-9-]+, got '$LABEL'"; fi
@@ -96,9 +105,15 @@ jobs:
           if [[ "$LABEL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}- ]]; then fail "give the label without a date; the run date is prefixed"; fi
           if ! [[ "$MAX_CLIPS" =~ ^[0-9]*$ ]]; then fail "max_clips must be empty or a number, got '$MAX_CLIPS'"; fi
           if [[ "$SETS" != clean && "$SETS" != clean+mixed ]]; then fail "sets must be clean or clean+mixed"; fi
-          if [[ "$SEPARATE" != none && "$SEPARATE" != htdemucs_6s ]]; then fail "separate must be none or htdemucs_6s"; fi
+          case "$SEPARATE" in none|htdemucs_6s|guitar_sep_v1_int8|guitar_sep_v1_fp32) ;; *) fail "unknown separate '$SEPARATE'";; esac
           if [[ "$SEPARATE" == htdemucs_6s && "$LABEL" != *htdemucs6s* ]]; then
             fail "separate=htdemucs_6s: the label must name the difference (htdemucs6s, EVALUATION.md 8.3.6), got '$LABEL'"
+          fi
+          if [[ "$SEPARATE" == guitar_sep_v1_* && "$LABEL" != *gsep* ]]; then
+            fail "separate=$SEPARATE: the label must name the difference (gsep, EVALUATION.md 8.3.6), got '$LABEL'"
+          fi
+          if [[ "$SEPARATE" == guitar_sep_v1_* && ! "$SEP_RELEASE" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+            fail "sep_release must be a release tag ([A-Za-z0-9._-]), got '$SEP_RELEASE'"
           fi
           echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
           echo "label=$LABEL" >> "$GITHUB_OUTPUT"
@@ -351,6 +366,54 @@ jobs:
           echo "separated WAVs: $(find "$RUNNER_TEMP/sepwav" -name '*.wav' | wc -l)"
       # ---- end separate=htdemucs_6s ----
 
+      # ---- separate=guitar_sep_v1_*: our own separator (docs/SEPARATOR_PLAN.md P3), ONNX from a release ----
+      - name: Install onnxruntime in a separate venv and fetch the separator release (sha256-checked)
+        if: startsWith(inputs.separate, 'guitar_sep_v1_')
+        env:
+          SEPARATE: ${{ inputs.separate }}
+          SEP_RELEASE: ${{ inputs.sep_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m venv "$RUNNER_TEMP/gsep-venv"
+          v="$RUNNER_TEMP/gsep-venv/bin"
+          "$v/python" -m pip install -q --upgrade pip
+          "$v/python" -m pip install -q "numpy==$GSEP_NUMPY_VERSION" "scipy==$GSEP_SCIPY_VERSION" "onnxruntime==$ONNXRUNTIME_VERSION"
+          d="$RUNNER_TEMP/gsep-model"; mkdir -p "$d"
+          gh release download "$SEP_RELEASE" -R "$GITHUB_REPOSITORY" -p '*.onnx' -p SHA256SUMS -D "$d" --clobber
+          variant="${SEPARATE#guitar_sep_v1_}"
+          model=$(ls "$d"/*."$variant".onnx | head -n 1)
+          [[ -f "$model" ]] || { echo "::error::no *.$variant.onnx in release $SEP_RELEASE"; exit 1; }
+          (cd "$d" && grep " $(basename "$model")\$" SHA256SUMS | sha256sum -c -)
+          echo "GSEP_MODEL=$model" >> "$GITHUB_ENV"
+          "$v/python" - "$model" "$SEP_RELEASE" "$RUNNER_TEMP/demucs-env.json" <<'PY'
+          import hashlib, json, platform, sys
+          from importlib.metadata import version
+          model, release, out = sys.argv[1], sys.argv[2], sys.argv[3]
+          env = {'separator': 'guitar-sep-v1 (onnx_separate.py)', 'release': release,
+                 'model_file': model.rsplit('/', 1)[-1],
+                 'model_sha256': hashlib.sha256(open(model, 'rb').read()).hexdigest(),
+                 'onnxruntime': version('onnxruntime'), 'numpy': version('numpy'), 'scipy': version('scipy'),
+                 'demucs_python': platform.python_version()}
+          open(out, 'w').write(json.dumps(env, indent=2) + '\n')
+          print(json.dumps(env, indent=2))
+          PY
+
+      - name: Separate this shard's clips with guitar-sep-v1 (mono -> 22.05 kHz model -> mono pcm_s16le)
+        if: startsWith(inputs.separate, 'guitar_sep_v1_')
+        env:
+          SHARD: ${{ matrix.shard }}
+          SEPARATE: ${{ inputs.separate }}
+        run: |
+          o="$RUNNER_TEMP/eval-out"
+          # Audio stays in $RUNNER_TEMP/sepwav on this runner (outside eval-out, never uploaded).
+          python guitar_ear/eval_hosted.py separate-shard --plan "$RUNNER_TEMP/sets-json/plan/plan.json" \
+            --shard "$SHARD" --sets-dir "$HOME/eval-data/eval-v1" --out-root "$RUNNER_TEMP/sepwav" \
+            --work "$RUNNER_TEMP/gsep-work" --hosted "$o/hosted" --model "$SEPARATE" \
+            --demucs "$RUNNER_TEMP/gsep-venv/bin/python $GITHUB_WORKSPACE/guitar_ear/separator/onnx_separate.py --model $GSEP_MODEL --threads 2" \
+            --env-json "$RUNNER_TEMP/demucs-env.json"
+          echo "separated WAVs: $(find "$RUNNER_TEMP/sepwav" -name '*.wav' | wc -l)"
+      # ---- end separate=guitar_sep_v1_* ----
+
       - name: Run the product CLI on this shard (EVALUATION.md 7 step 2)
         env:
           SHARD: ${{ matrix.shard }}
@@ -435,6 +498,7 @@ jobs:
           IN_PRODUCT_REF: ${{ inputs.product_ref }}
           IN_MAX_CLIPS: ${{ inputs.max_clips }}
           IN_SEPARATE: ${{ inputs.separate }}
+          IN_SEP_RELEASE: ${{ inputs.sep_release }}
           PRODUCT_SHA: ${{ needs.prepare.outputs.product_sha }}
           SHARD_RESULT: ${{ needs.shard.result }}
         run: |
@@ -448,9 +512,15 @@ jobs:
               "product_sha_resolved": e["PRODUCT_SHA"], "shard_job_result": e["SHARD_RESULT"]}
           if e["IN_SEPARATE"] != "none":
               x["inputs"]["separate"] = e["IN_SEPARATE"]
-              x["separation_requested"] = {"separate": e["IN_SEPARATE"], "model": e["IN_SEPARATE"],
-                                           "demucs_pin": e["DEMUCS_VERSION"], "torch_pin": e["TORCH_VERSION"] + " (CPU wheel)",
-                                           "research_only": "SEPARATION_OPTIONS.md 8: must not ship"}
+              if e["IN_SEPARATE"].startswith("guitar_sep_v1_"):
+                  x["inputs"]["sep_release"] = e["IN_SEP_RELEASE"]
+                  x["separation_requested"] = {"separate": e["IN_SEPARATE"], "model": e["IN_SEPARATE"],
+                                               "release": e["IN_SEP_RELEASE"], "onnxruntime_pin": e["ONNXRUNTIME_VERSION"],
+                                               "note": "own separator (SEPARATOR_PLAN.md), pilot: not gated for shipping yet"}
+              else:
+                  x["separation_requested"] = {"separate": e["IN_SEPARATE"], "model": e["IN_SEPARATE"],
+                                               "demucs_pin": e["DEMUCS_VERSION"], "torch_pin": e["TORCH_VERSION"] + " (CPU wheel)",
+                                               "research_only": "SEPARATION_OPTIONS.md 8: must not ship"}
           print(json.dumps(x))')
           SEP_ARGS=()
           if [[ "$IN_SEPARATE" != none ]]; then SEP_ARGS=(--separation "$IN_SEPARATE"); fi

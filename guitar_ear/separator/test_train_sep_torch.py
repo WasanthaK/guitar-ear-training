@@ -113,3 +113,45 @@ def test_ema_tracks_and_copies():
     m2 = torch.nn.Linear(2, 2)
     ema.copy_to(m2)
     assert torch.allclose(m2.weight, m.weight - 0.5)
+
+
+# ---------------------------------------------------------------- P3: numpy pipeline == torch pipeline, export
+def test_numpy_stft_matches_torch():
+    from guitar_ear.separator import onnx_separate as osep
+    x = np.random.default_rng(0).standard_normal(sd.CHUNK) * 0.1
+    Xn = osep.stft(x)
+    Xt = st.stft(torch.from_numpy(x[None]).float())[0].numpy()
+    assert np.max(np.abs(Xn - Xt)) < 1e-3 * np.max(np.abs(Xt))
+    Y = Xn * 0.5
+    yn = osep.istft(Y, sd.CHUNK)
+    yt = st.istft(torch.from_numpy(Y[None]).to(torch.complex64), sd.CHUNK)[0].numpy()
+    assert np.max(np.abs(yn - yt)) < 1e-4
+
+
+def test_export_checkpoint_and_onnx_pipeline_match_torch(tmp_path, cache):
+    pytest.importorskip('onnx')
+    pytest.importorskip('onnxruntime')
+    from guitar_ear.separator import export_checkpoint as ec
+    from guitar_ear.separator import onnx_separate as osep
+    from guitar_ear.separator.model import build_model
+    cfg = tr.build_config(tr.parse_args(['--cache', 'x', '--out', 'x', '--run-dir', 'x',
+                                         '--config-json', json.dumps(TINY)]))
+    net = build_model(cfg, seed=3)
+    ckpt = tmp_path / 'best.pt'
+    torch.save({'ema': net.state_dict(), 'config': cfg.to_json(), 'step': 7, 'examples': 56}, ckpt)
+    out = tmp_path / 'export'
+    assert ec.main(['--checkpoint', str(ckpt), '--name', 'gsep-test', '--out-dir', str(out),
+                    '--cache', str(cache), '--val-n', '2']) == 0
+    rep = json.loads((out / 'export_report.json').read_text())
+    assert rep['params'] > 0 and rep['checkpoint_meta']['examples'] == 56
+    q = rep['quality']
+    assert abs(q['fp32_vs_torch_sdri_db']) < 0.05      # numpy/ORT pipeline == training pipeline
+    sums = (out / 'SHA256SUMS').read_text().split()
+    assert sums[1] == 'gsep-test.fp32.onnx' and sums[3] == 'gsep-test.int8.onnx'
+    assert 'CC BY 4.0' in (out / 'MODEL_CARD.md').read_text()
+    # end to end on a 44.1 kHz WAV through the CLI
+    x = np.repeat(tone(330, 8.0), 2) * 0.5
+    osep.write_pcm16(tmp_path / 'in.wav', x, 44100)
+    assert osep.main(['--model', str(out / 'gsep-test.int8.onnx'), str(tmp_path / 'in.wav'), str(tmp_path / 'o.wav')]) == 0
+    y, sr = osep.read_mono(tmp_path / 'o.wav')
+    assert sr == 44100 and y.shape == x.shape and np.isfinite(y).all()

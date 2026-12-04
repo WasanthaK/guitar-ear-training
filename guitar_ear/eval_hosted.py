@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -285,7 +286,11 @@ def run_shard(plan: dict, shard: int, sets_dir: Path, runs_dir: Path, hosted_dir
 # separate-shard (docs/SEPARATION_OPTIONS.md 7; research only, must not ship: 8)
 # ---------------------------------------------------------------------------
 
-SEPARATION_MODELS = ('htdemucs_6s',)
+SEPARATION_MODELS = ('htdemucs_6s', 'guitar_sep_v1_int8', 'guitar_sep_v1_fp32')
+# Our own separator (docs/SEPARATOR_PLAN.md, P3+): `--demucs` is then the separator command
+# (python guitar_ear/separator/onnx_separate.py --model <onnx>), called as <cmd> <in.wav> <out.wav>;
+# it reads the mono clip and writes the mono pcm_s16le guitar estimate at the same rate.
+OWN_SEPARATORS = ('guitar_sep_v1_int8', 'guitar_sep_v1_fp32')
 SEPARATION_STEM = 'guitar'
 SEPARATION_SAMPLE_RATE = 44100
 # Must be identical in every shard's separation status (else merge reports a problem).
@@ -339,9 +344,13 @@ def separate_shard(plan: dict, shard: int, sets_dir: Path, out_root: Path, work_
         steps: dict[str, dict] = {}
         error = None
         layout = None
-        steps['to_stereo'] = run_cli([ffmpeg, '-v', 'error', '-nostdin', '-y', '-i', str(src), '-ac', '2',
-                                      '-ar', rate, str(stereo)], clip_work, log, timeout, [stereo])
-        if steps['to_stereo']['exit'] == 0:
+        if model in OWN_SEPARATORS:
+            steps['demucs'] = run_cli(demucs + [str(src), str(dst)], clip_work, log, timeout, [dst])
+            layout = 'direct'
+        else:
+            steps['to_stereo'] = run_cli([ffmpeg, '-v', 'error', '-nostdin', '-y', '-i', str(src), '-ac', '2',
+                                          '-ar', rate, str(stereo)], clip_work, log, timeout, [stereo])
+        if model not in OWN_SEPARATORS and steps['to_stereo']['exit'] == 0:
             steps['demucs'] = run_cli(demucs + ['-n', model, '-d', 'cpu', '--shifts', '0', '-o', str(sep), str(stereo)],
                                       clip_work, log, timeout, [])
             if steps['demucs']['exit'] == 0:
@@ -705,7 +714,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument('--work', required=True, help='scratch folder (stereo copies, stems; emptied per clip)')
     d.add_argument('--hosted', required=True, help='writes separation-shard-<k>.json and separate-shard<k>.log')
     d.add_argument('--model', required=True, choices=SEPARATION_MODELS)
-    d.add_argument('--demucs', default='demucs', help='demucs executable')
+    d.add_argument('--demucs', default='demucs', help='demucs executable, or for guitar_sep_v1_* the separator '
+                   'command as one shell-style string (split with shlex)')
     d.add_argument('--ffmpeg', default='ffmpeg')
     d.add_argument('--timeout', type=float, default=DEFAULT_CLIP_TIMEOUT)
     d.add_argument('--env-json', help='JSON object of versions (demucs, torch, torchaudio, demucs_python)')
@@ -749,7 +759,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0  # failed clips are scored as invalid; the run is then marked valid: false
     if args.command == 'separate-shard':
         status = separate_shard(read_json(Path(args.plan)), args.shard, Path(args.sets_dir), Path(args.out_root),
-                                Path(args.work), Path(args.hosted), args.model, [args.demucs], args.ffmpeg,
+                                Path(args.work), Path(args.hosted), args.model, shlex.split(args.demucs), args.ffmpeg,
                                 args.timeout, read_json(Path(args.env_json)) if args.env_json else None)
         print(f"shard={args.shard} separated={status['planned_clips'] - len(status['failures'])}/"
               f"{status['planned_clips']} demucs_seconds={status['demucs_seconds']} "
