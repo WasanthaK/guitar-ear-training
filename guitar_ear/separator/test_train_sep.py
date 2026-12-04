@@ -182,3 +182,28 @@ def test_wav_io_roundtrip(tmp_path):
     osep.write_pcm16(tmp_path / 'a.wav', x, 44100)
     y, sr = osep.read_mono(tmp_path / 'a.wav')
     assert sr == 44100 and np.max(np.abs(y - x)) < 1e-4
+
+
+def test_listen_writes_tracks_and_report(tmp_path):
+    from guitar_ear.separator import listen
+    from guitar_ear.separator import onnx_separate as osep
+
+    class Half:
+        def separate(self, x, sr):
+            return 0.5 * x
+
+    src = tmp_path / 'in'
+    src.mkdir()
+    x = np.repeat(tone(330, 12.0), 2).astype(np.float64) * 0.5
+    osep.write_pcm16(src / 'My Song (live).wav', x, 44100)
+    (src / 'notes.txt').write_text('ignored')
+    osep.write_pcm16(src / 'silent.wav', np.zeros(44100 * 2), 44100)
+    rep = listen.run(Half(), src, tmp_path / 'out', 600)
+    assert [s['file'] for s in rep['songs']] == ['My Song (live).wav']
+    assert rep['skipped'][0]['file'] == 'silent.wav'
+    song = rep['songs'][0]
+    assert song['folder'] == 'My_Song_live' and abs(song['guitar_share_db'] + 6.02) < 0.05
+    assert len(song['guitar_share_db_per_10s']) == 1     # 12 s = one full 10 s block
+    for name in ('mix', 'guitar', 'backing'):
+        y, sr = osep.read_mono(tmp_path / 'out' / 'My_Song_live' / f'{name}.wav')
+        assert sr == 44100 and y.size == x.size
