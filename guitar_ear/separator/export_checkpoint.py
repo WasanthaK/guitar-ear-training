@@ -191,8 +191,8 @@ def main(argv=None) -> int:
         print(f"SEP_QUALITY clips={q['clips']} SDRi torch={q['torch']['sdri_db']:.2f} "
               f"ort_fp32={q['ort_fp32']['sdri_db']:.2f} ort_int8={q['ort_int8']['sdri_db']:.2f} dB "
               f"(int8 drop {q['int8_sdri_drop_db']:.2f} dB; {q['ort_int8']['seconds_per_chunk']:.3f} s/chunk int8)", flush=True)
-    (args.out_dir / 'SHA256SUMS').write_text(
-        ''.join(f"{report[k]['sha256']}  {report[k]['file']}\n" for k in ('fp32', 'int8')), encoding='utf-8')
+    with open(args.out_dir / 'SHA256SUMS', 'w', encoding='utf-8', newline='\n') as fh:   # LF even on Windows
+        fh.write(''.join(f"{report[k]['sha256']}  {report[k]['file']}\n" for k in ('fp32', 'int8')))
     (args.out_dir / 'export_report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     (args.out_dir / 'MODEL_CARD.md').write_text(model_card(args.name, cfg, meta, report, args.licence), encoding='utf-8')
     print(f'SEP_EXPORT_DIR {args.out_dir}')
