@@ -383,7 +383,8 @@ jobs:
           variant="${SEPARATE#guitar_sep_v1_}"
           model=$(ls "$d"/*."$variant".onnx | head -n 1)
           [[ -f "$model" ]] || { echo "::error::no *.$variant.onnx in release $SEP_RELEASE"; exit 1; }
-          (cd "$d" && grep " $(basename "$model")\$" SHA256SUMS | sha256sum -c -)
+          # SHA256SUMS may have Windows line endings (written on the PC runner)
+          (cd "$d" && tr -d '\r' < SHA256SUMS | grep " $(basename "$model")\$" | sha256sum -c -)
           echo "GSEP_MODEL=$model" >> "$GITHUB_ENV"
           "$v/python" - "$model" "$SEP_RELEASE" "$RUNNER_TEMP/demucs-env.json" <<'PY'
           import hashlib, json, platform, sys
