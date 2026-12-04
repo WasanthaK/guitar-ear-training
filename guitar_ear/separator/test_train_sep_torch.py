@@ -148,7 +148,8 @@ def test_export_checkpoint_and_onnx_pipeline_match_torch(tmp_path, cache):
     assert abs(q['fp32_vs_torch_sdri_db']) < 0.05      # numpy/ORT pipeline == training pipeline
     sums = (out / 'SHA256SUMS').read_text().split()
     assert sums[1] == 'gsep-test.fp32.onnx' and sums[3] == 'gsep-test.int8.onnx'
-    assert 'CC BY 4.0' in (out / 'MODEL_CARD.md').read_text()
+    card = (out / 'MODEL_CARD.md').read_text()
+    assert 'CC BY 4.0' in card and 'CC BY-NC 4.0' in card and rep['licence'] == 'CC BY-NC 4.0'
     # end to end on a 44.1 kHz WAV through the CLI
     x = np.repeat(tone(330, 8.0), 2) * 0.5
     osep.write_pcm16(tmp_path / 'in.wav', x, 44100)

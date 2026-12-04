@@ -103,7 +103,7 @@ def quality_check(net, fp32: Path, int8: Path, cache: Path, n: int) -> dict:
     return out
 
 
-def model_card(name: str, cfg, meta: dict, report: dict) -> str:
+def model_card(name: str, cfg, meta: dict, report: dict, licence: str = 'CC BY-NC 4.0') -> str:
     q = report.get('quality', {})
     lines = [
         f'# {name}', '',
@@ -135,8 +135,11 @@ def model_card(name: str, cfg, meta: dict, report: dict) -> str:
               'No evaluation-set material (GuitarSet player 05, BabySlakh Track00018-20) was used.', '']
     for ds, who, lic, url in LICENCE_CREDITS:
         lines.append(f'- {ds}: {who}, {lic}, {url}')
-    lines += ['', 'Licence of the weights: set by the repository owner at release time (the CC BY 4.0 '
-              'training data only requires the credits above).', '']
+    lines += ['', '## Licence', '',
+              f'The model weights are licensed under **{licence}** '
+              f'(https://creativecommons.org/licenses/by-nc/4.0/): free to use, share and adapt for '
+              'non-commercial purposes, with credit to "Guitar Ear (WasanthaK)" and the datasets above. '
+              'Commercial use needs the owner\'s permission.', '']
     return '\n'.join(lines)
 
 
@@ -148,6 +151,7 @@ def main(argv=None) -> int:
     ap.add_argument('--cache', type=Path, help='cache22k for the quality check (skipped if omitted)')
     ap.add_argument('--val-n', type=int, default=100)
     ap.add_argument('--opset', type=int, default=17)
+    ap.add_argument('--licence', default='CC BY-NC 4.0', help='licence of the weights (owner decision, 4 Dec 2026)')
     args = ap.parse_args(argv)
 
     import onnx
@@ -169,7 +173,7 @@ def main(argv=None) -> int:
     ops8, got8, failures = quantize_int8(fp32, int8, x)
     report = {
         'name': args.name, 'checkpoint': str(args.checkpoint), 'checkpoint_meta': meta,
-        'config': cfg.to_json(), 'params': sepm.count_parameters(net), 'opset': args.opset,
+        'licence': args.licence, 'config': cfg.to_json(), 'params': sepm.count_parameters(net), 'opset': args.opset,
         'python': platform.python_version(), 'torch': torch.__version__, 'onnx': onnx.__version__,
         'onnxruntime': onnxruntime.__version__, 'numpy': np.__version__,
         'fp32': {'file': fp32.name, 'bytes': fp32.stat().st_size, 'sha256': sha256_file(fp32),
@@ -190,7 +194,7 @@ def main(argv=None) -> int:
     (args.out_dir / 'SHA256SUMS').write_text(
         ''.join(f"{report[k]['sha256']}  {report[k]['file']}\n" for k in ('fp32', 'int8')), encoding='utf-8')
     (args.out_dir / 'export_report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    (args.out_dir / 'MODEL_CARD.md').write_text(model_card(args.name, cfg, meta, report), encoding='utf-8')
+    (args.out_dir / 'MODEL_CARD.md').write_text(model_card(args.name, cfg, meta, report, args.licence), encoding='utf-8')
     print(f'SEP_EXPORT_DIR {args.out_dir}')
     return 0
 
