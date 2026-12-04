@@ -61,11 +61,13 @@ def test_loss_zero_for_perfect_estimate_and_silent_handling():
     loss, parts = st.separation_loss(est, S, X, pres, mix, tgt, silent, silent)
     assert parts['rec'] < 1e-4 and parts['energy'] < 1e-4 and loss.item() < 1e-3
     # a silent target with output costs energy, twice as much when it is a hard negative
-    l1, _ = st.separation_loss(mix, X, X, pres, mix, torch.zeros_like(mix), torch.tensor([True, True]),
-                               torch.tensor([False, False]))
-    l2, _ = st.separation_loss(mix, X, X, pres, mix, torch.zeros_like(mix), torch.tensor([True, True]),
+    off = torch.full_like(pres, -30.0)                      # presence correctly 'off': BCE ~ 0
+    l1, p1 = st.separation_loss(mix, X, X, off, mix, torch.zeros_like(mix), torch.tensor([True, True]),
+                                torch.tensor([False, False]))
+    l2, _ = st.separation_loss(mix, X, X, off, mix, torch.zeros_like(mix), torch.tensor([True, True]),
                                torch.tensor([True, True]))
-    assert l1.item() > 0.5 and abs(l2.item() - 2 * l1.item()) < 0.01 * l2.item() + 0.01
+    assert p1['energy'] == pytest.approx(1.0, abs=1e-4) and p1['bce'] < 1e-6
+    assert l1.item() == pytest.approx(1.0, abs=1e-3) and l2.item() == pytest.approx(2.0, abs=1e-3)
 
 
 def test_lr_schedule_and_g2():

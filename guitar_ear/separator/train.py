@@ -127,7 +127,7 @@ def probe_batch(cfg: SeparatorConfig, device: torch.device, budget_mib: int, amp
             if ckpt:
                 enable_grad_checkpointing(model)
             opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
-            scaler = torch.cuda.amp.GradScaler(enabled=amp)
+            scaler = torch.amp.GradScaler('cuda', enabled=amp)
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
             ok, peak = True, 0
@@ -165,10 +165,12 @@ class EMA:
         self.shadow = {k: v.detach().clone().float() for k, v in model.state_dict().items()}
 
     @torch.no_grad()
-    def update(self, model: torch.nn.Module) -> None:
+    def update(self, model: torch.nn.Module, step: int | None = None) -> None:
+        # Warm-up (as in timm/TF): early on the average must not be dominated by the random init.
+        d = self.decay if step is None else min(self.decay, (1.0 + step) / (10.0 + step))
         for k, v in model.state_dict().items():
             if v.dtype.is_floating_point and k in self.shadow:
-                self.shadow[k].mul_(self.decay).add_(v.detach().float(), alpha=1.0 - self.decay)
+                self.shadow[k].mul_(d).add_(v.detach().float(), alpha=1.0 - d)
             else:
                 self.shadow[k] = v.detach().clone()
 
@@ -308,7 +310,7 @@ def main(argv=None) -> int:
         enable_grad_checkpointing(model)
     summary['params'] = count_parameters(model)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scaler = torch.cuda.amp.GradScaler(enabled=amp)
+    scaler = torch.amp.GradScaler('cuda', enabled=amp)
     ema = EMA(model, args.ema)
     total_steps = max(1, math.ceil(args.plan_examples / (batch * accum)))
     warmup = max(1, min(args.warmup, total_steps // 10))
@@ -411,7 +413,7 @@ def main(argv=None) -> int:
             gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), args.clip))
             scaler.step(opt)
             scaler.update()
-            ema.update(model)
+            ema.update(model, step)
             step += 1
 
             if step % args.log_every == 0:
