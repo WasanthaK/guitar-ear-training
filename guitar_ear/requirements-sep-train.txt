@@ -1,0 +1,5 @@
+# Separator training, phase P2 (docs/SEPARATOR_PLAN.md 4) on the PC runner, on top of
+# requirements-sep.txt. torch comes from the CUDA 12.4 wheel index (the workflow passes
+# --index-url https://download.pytorch.org/whl/cu124); 2.5.1 has wheels for CPython 3.10-3.12
+# and kernels for both the RTX 4090 (sm_89) and the GTX 1080 Ti (sm_61).
+torch==2.5.1
