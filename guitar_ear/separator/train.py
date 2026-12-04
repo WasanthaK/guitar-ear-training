@@ -118,44 +118,60 @@ def enable_grad_checkpointing(model: torch.nn.Module) -> None:
         level.forward = (lambda f: (lambda x: checkpoint(f, x, use_reentrant=False)))(fwd)
 
 
+def _probe_one(cfg: SeparatorConfig, device: torch.device, b: int, ckpt: bool, amp: bool, steps: int) -> tuple[bool, int, int]:
+    """(ok, peak allocated MiB, peak reserved MiB) for `steps` AMP fwd+bwd+step at batch b.
+    Runs in its own frame so every tensor is freed when it returns (also after an OOM)."""
+    model = build_model(cfg, seed=0).to(device)
+    if ckpt:
+        enable_grad_checkpointing(model)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+    scaler = torch.amp.GradScaler('cuda', enabled=amp)
+    try:
+        for _ in range(steps):
+            mix = torch.randn(b, sepdata.CHUNK, device=device) * 0.1
+            est, Y, X, pres = separate(model, mix, amp)
+            loss, _ = separation_loss(est, Y, X, pres, mix, mix * 0.5,
+                                      torch.zeros(b, device=device), torch.zeros(b, device=device))
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+            del mix, est, Y, X, pres, loss
+        torch.cuda.synchronize(device)
+        return True, torch.cuda.max_memory_allocated(device) // 2**20, torch.cuda.max_memory_reserved(device) // 2**20
+    except torch.cuda.OutOfMemoryError:
+        return False, 0, 0
+
+
 def probe_batch(cfg: SeparatorConfig, device: torch.device, budget_mib: int, amp: bool, steps: int = 3) -> dict:
-    """Largest batch whose peak reserved memory is <= 85 % of the budget."""
+    """Largest batch (ascending 2, 4, 6, ...) whose peak allocated memory is <= 85 % of the budget.
+    If that is below 4, gradient checkpointing is tried too and kept when it allows a larger batch."""
+    import gc
     results = []
+    best: dict[bool, int] = {}
     for ckpt in (False, True):
-        for b in PROBE_BATCHES:
-            model = build_model(cfg, seed=0).to(device)
-            if ckpt:
-                enable_grad_checkpointing(model)
-            opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
-            scaler = torch.amp.GradScaler('cuda', enabled=amp)
+        for b in sorted(PROBE_BATCHES):
+            gc.collect()
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
-            ok, peak = True, 0
-            try:
-                for _ in range(steps):
-                    mix = torch.randn(b, sepdata.CHUNK, device=device) * 0.1
-                    tgt = mix * 0.5
-                    est, Y, X, pres = separate(model, mix, amp)
-                    loss, _ = separation_loss(est, Y, X, pres, mix, tgt,
-                                              torch.zeros(b, device=device), torch.zeros(b, device=device))
-                    opt.zero_grad(set_to_none=True)
-                    scaler.scale(loss).backward()
-                    scaler.step(opt)
-                    scaler.update()
-                torch.cuda.synchronize(device)
-                peak = torch.cuda.max_memory_reserved(device) // 2**20
-            except torch.cuda.OutOfMemoryError:
-                ok = False
-            del model, opt
+            ok, alloc, reserved = _probe_one(cfg, device, b, ckpt, amp, steps)
+            gc.collect()
             torch.cuda.empty_cache()
-            fits = ok and peak <= 0.85 * budget_mib
-            results.append({'batch': b, 'grad_checkpointing': ckpt, 'ok': ok, 'peak_reserved_mib': int(peak), 'fits': fits})
-            log(f'probe batch={b} ckpt={ckpt}: ok={ok} peak={peak} MiB (limit {0.85 * budget_mib:.0f}) fits={fits}')
-            if fits:
-                if b >= 4 or ckpt:
-                    return {'batch': b, 'grad_checkpointing': ckpt, 'probes': results}
-                break       # < 4 without checkpointing: retry with checkpointing
-    raise SystemExit(f'no batch size fits in {budget_mib} MiB even with gradient checkpointing: {results}')
+            fits = ok and alloc <= 0.85 * budget_mib
+            results.append({'batch': b, 'grad_checkpointing': ckpt, 'ok': ok, 'peak_allocated_mib': int(alloc),
+                            'peak_reserved_mib': int(reserved), 'fits': fits})
+            log(f'probe batch={b} ckpt={ckpt}: ok={ok} allocated={alloc} reserved={reserved} MiB '
+                f'(limit {0.85 * budget_mib:.0f}) fits={fits}')
+            if not fits:
+                break
+            best[ckpt] = b
+        if best.get(False, 0) >= 4:
+            break
+    plain, ck = best.get(False, 0), best.get(True, 0)
+    if not plain and not ck:
+        raise SystemExit(f'no batch size fits in {budget_mib} MiB even with gradient checkpointing: {results}')
+    use_ckpt = ck > plain
+    return {'batch': ck if use_ckpt else plain, 'grad_checkpointing': use_ckpt, 'probes': results}
 
 
 # ---------------------------------------------------------------- EMA
@@ -280,6 +296,8 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     t_start = time.monotonic()
     device = torch.device(('cuda' if torch.cuda.is_available() else 'cpu') if args.device == 'auto' else args.device)
+    if device.type == 'cuda' and device.index is None:
+        device = torch.device('cuda', torch.cuda.current_device())   # memory APIs need an explicit index
     cfg = build_config(args)
     args.run_dir.mkdir(parents=True, exist_ok=True)
     args.out.mkdir(parents=True, exist_ok=True)
