@@ -280,6 +280,8 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     t_start = time.monotonic()
     device = torch.device(('cuda' if torch.cuda.is_available() else 'cpu') if args.device == 'auto' else args.device)
+    if device.type == 'cuda' and device.index is None:
+        device = torch.device('cuda', torch.cuda.current_device())   # memory APIs need an explicit index
     cfg = build_config(args)
     args.run_dir.mkdir(parents=True, exist_ok=True)
     args.out.mkdir(parents=True, exist_ok=True)
