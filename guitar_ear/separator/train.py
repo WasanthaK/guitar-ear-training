@@ -412,6 +412,9 @@ def main(argv=None) -> int:
             if args.max_examples and examples >= args.max_examples:
                 stop_reason = 'max_examples'
                 break
+            if examples >= args.plan_examples:      # the cosine schedule has reached lr 0
+                stop_reason = 'plan_complete'
+                break
             for g in opt.param_groups:
                 g['lr'] = lr_at(step, args.lr, warmup, total_steps)
             opt.zero_grad(set_to_none=True)
