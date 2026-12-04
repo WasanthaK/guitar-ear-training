@@ -3,3 +3,6 @@
 # --index-url https://download.pytorch.org/whl/cu124); 2.5.1 has wheels for CPython 3.10-3.12
 # and kernels for both the RTX 4090 (sm_89) and the GTX 1080 Ti (sm_61).
 torch==2.5.1
+# ONNX export of trained checkpoints (P3; same pins as the P1 browser speed probe)
+onnx==1.17.0
+onnxruntime==1.20.1

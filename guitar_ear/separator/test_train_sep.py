@@ -146,3 +146,39 @@ def test_eval_sets_deterministic_and_metrics(cache):
     assert set(rep) - {'all'} <= set(es.LEAK_CLASSES)
 
 
+
+
+# ---------------------------------------------------------------- onnx_separate numpy DSP
+def test_numpy_stft_roundtrip_and_shape():
+    from guitar_ear.separator import onnx_separate as osep
+    x = tone(220, 6.0)[: sd.CHUNK].astype(np.float64) + 0.1 * tone(3100, 6.0)[: sd.CHUNK]
+    X = osep.stft(x)
+    assert X.shape == (1024, 259)
+    y = osep.istft(X, sd.CHUNK)
+    assert np.max(np.abs(y - x)) < 1e-4   # Nyquist bin dropped by the contract
+
+
+def test_separate_any_rate_keeps_length_with_identity_chunk():
+    from guitar_ear.separator import onnx_separate as osep
+
+    class Identity(osep.Separator):
+        def __init__(self):
+            pass
+
+        def chunk(self, x, _k=0):
+            return osep.istft(osep.stft(x), x.shape[-1])
+
+    x = tone(440, 7.3).astype(np.float64)
+    x44 = np.repeat(x, 2)  # crude 44.1 kHz version
+    y = Identity().separate(x44, 44100)
+    assert y.shape == x44.shape
+    mid = slice(44100, -44100)
+    assert np.corrcoef(y[mid], x44[mid])[0, 1] > 0.99
+
+
+def test_wav_io_roundtrip(tmp_path):
+    from guitar_ear.separator import onnx_separate as osep
+    x = tone(330, 1.0).astype(np.float64)
+    osep.write_pcm16(tmp_path / 'a.wav', x, 44100)
+    y, sr = osep.read_mono(tmp_path / 'a.wav')
+    assert sr == 44100 and np.max(np.abs(y - x)) < 1e-4

@@ -525,3 +525,23 @@ if __name__ == '__main__':  # fake CLI / demucs / ffmpeg entry points for the si
     if sys.argv[1:2] == ['fake-ffmpeg']:
         sys.exit(fake_ffmpeg(sys.argv[2:]))
     sys.exit(fake_cli(sys.argv[1:]))
+
+
+def test_separate_shard_own_separator_called_directly(tmp_path):
+    """guitar_sep_v1_*: the separator command gets <in.wav> <out.wav> (no stereo/ffmpeg steps)."""
+    sets = fake_sets(tmp_path / 'sets', n_stems=2)
+    plan = eh.make_plan(sets / 'manifest.json', 'clean', '', tmp_path / 'plan', max_shards=1)
+    sep_script = tmp_path / 'sep.py'
+    sep_script.write_text(
+        "import sys, pathlib\n"
+        "src, dst = pathlib.Path(sys.argv[-2]), pathlib.Path(sys.argv[-1])\n"
+        "assert sys.argv[1:3] == ['--model', 'm.onnx'], sys.argv\n"
+        "dst.write_bytes(b'GSEP:' + src.read_bytes())\n", encoding='utf-8')
+    cmd = eh.shlex.split(f'"{sys.executable}" "{sep_script}" --model m.onnx')
+    status = eh.separate_shard(plan, 0, sets, tmp_path / 'out', tmp_path / 'work', tmp_path / 'hosted',
+                               'guitar_sep_v1_int8', cmd, 'ffmpeg-not-used', 60, {'separator': 'test'})
+    assert status['failures'] == [] and status['model'] == 'guitar_sep_v1_int8'
+    for row in status['clips']:
+        wav = tmp_path / 'out' / row['set'] / 'wav' / f"{row['clip_id']}.wav"
+        assert wav.read_bytes() == b'GSEP:' + (sets / row['set'] / 'wav' / wav.name).read_bytes()
+        assert row['stem_layout'] == 'direct' and set(row['steps']) == {'demucs'}
