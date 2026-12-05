@@ -41,9 +41,9 @@ on:
         type: string
         default: ''
       separate:
-        description: 'none = baseline. htdemucs_6s = Demucs guitar stem (research only; label must name htdemucs6s). guitar_sep_v1_int8/fp32 = our separator from the sep_release (label must name gsep)'
+        description: 'none = baseline. htdemucs_6s = Demucs guitar stem (research only; label must name htdemucs6s). guitar_sep_v1_int8/fp32 = our separator from the sep_release, Python; guitar_sep_v1_js = the product CLI own JS separator (--separate, fp32; product_ref must have it) (label must name gsep)'
         type: choice
-        options: [none, htdemucs_6s, guitar_sep_v1_int8, guitar_sep_v1_fp32]
+        options: [none, htdemucs_6s, guitar_sep_v1_int8, guitar_sep_v1_fp32, guitar_sep_v1_js]
         default: none
       sep_release:
         description: 'guitar_sep_v1_* only: release tag of this repo holding the ONNX files + SHA256SUMS'
@@ -105,7 +105,7 @@ jobs:
           if [[ "$LABEL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}- ]]; then fail "give the label without a date; the run date is prefixed"; fi
           if ! [[ "$MAX_CLIPS" =~ ^[0-9]*$ ]]; then fail "max_clips must be empty or a number, got '$MAX_CLIPS'"; fi
           if [[ "$SETS" != clean && "$SETS" != clean+mixed ]]; then fail "sets must be clean or clean+mixed"; fi
-          case "$SEPARATE" in none|htdemucs_6s|guitar_sep_v1_int8|guitar_sep_v1_fp32) ;; *) fail "unknown separate '$SEPARATE'";; esac
+          case "$SEPARATE" in none|htdemucs_6s|guitar_sep_v1_int8|guitar_sep_v1_fp32|guitar_sep_v1_js) ;; *) fail "unknown separate '$SEPARATE'";; esac
           if [[ "$SEPARATE" == htdemucs_6s && "$LABEL" != *htdemucs6s* ]]; then
             fail "separate=htdemucs_6s: the label must name the difference (htdemucs6s, EVALUATION.md 8.3.6), got '$LABEL'"
           fi
@@ -380,7 +380,7 @@ jobs:
           "$v/python" -m pip install -q "numpy==$GSEP_NUMPY_VERSION" "scipy==$GSEP_SCIPY_VERSION" "onnxruntime==$ONNXRUNTIME_VERSION"
           d="$RUNNER_TEMP/gsep-model"; mkdir -p "$d"
           gh release download "$SEP_RELEASE" -R "$GITHUB_REPOSITORY" -p '*.onnx' -p SHA256SUMS -D "$d" --clobber
-          variant="${SEPARATE#guitar_sep_v1_}"
+          variant="${SEPARATE#guitar_sep_v1_}"; [[ "$variant" == js ]] && variant=fp32
           model=$(ls "$d"/*."$variant".onnx | head -n 1)
           [[ -f "$model" ]] || { echo "::error::no *.$variant.onnx in release $SEP_RELEASE"; exit 1; }
           # SHA256SUMS may have Windows line endings (written on the PC runner)
@@ -400,7 +400,7 @@ jobs:
           PY
 
       - name: Separate this shard's clips with guitar-sep-v1 (mono -> 22.05 kHz model -> mono pcm_s16le)
-        if: startsWith(inputs.separate, 'guitar_sep_v1_')
+        if: startsWith(inputs.separate, 'guitar_sep_v1_') && inputs.separate != 'guitar_sep_v1_js'
         env:
           SHARD: ${{ matrix.shard }}
           SEPARATE: ${{ inputs.separate }}
@@ -422,7 +422,10 @@ jobs:
         run: |
           o="$RUNNER_TEMP/eval-out"
           WAV_ARGS=()
-          if [[ "$SEPARATE" != none ]]; then WAV_ARGS=(--wav-root "$RUNNER_TEMP/sepwav"); fi
+          if [[ "$SEPARATE" == guitar_sep_v1_js ]]; then
+            # the product separates inside its own CLI (tools/transcribe.mjs --separate), on the unseparated WAVs
+            WAV_ARGS=(--cli-extra "--separate $GSEP_MODEL")
+          elif [[ "$SEPARATE" != none ]]; then WAV_ARGS=(--wav-root "$RUNNER_TEMP/sepwav"); fi
           python guitar_ear/eval_hosted.py run-shard --plan "$RUNNER_TEMP/sets-json/plan/plan.json" --shard "$SHARD" \
             --sets-dir "$HOME/eval-data/eval-v1" --runs "$o/runs" --hosted "$o/hosted" --product-repo product \
             "${WAV_ARGS[@]}"
@@ -524,7 +527,8 @@ jobs:
                                                "research_only": "SEPARATION_OPTIONS.md 8: must not ship"}
           print(json.dumps(x))')
           SEP_ARGS=()
-          if [[ "$IN_SEPARATE" != none ]]; then SEP_ARGS=(--separation "$IN_SEPARATE"); fi
+          # guitar_sep_v1_js separates inside the product CLI: no per-shard separation status to require
+          if [[ "$IN_SEPARATE" != none && "$IN_SEPARATE" != guitar_sep_v1_js ]]; then SEP_ARGS=(--separation "$IN_SEPARATE"); fi
           python guitar_ear/eval_hosted.py merge --plan "$s/plan/plan.json" --sets-dir "$s" --runs "$o/runs" \
             --hosted "$o/hosted" --product-repo product --extra "$EXTRA" --out "$o/hosted.json" "${SEP_ARGS[@]}"
 

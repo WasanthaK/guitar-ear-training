@@ -236,9 +236,12 @@ def _shard_entry(plan: dict, shard: int) -> dict:
 
 def run_shard(plan: dict, shard: int, sets_dir: Path, runs_dir: Path, hosted_dir: Path, extension_dir: Path,
               node: list[str] | None = None, timeout: float = DEFAULT_CLIP_TIMEOUT,
-              product_repo: Path | None = None, wav_root: Path | None = None) -> dict:
+              product_repo: Path | None = None, wav_root: Path | None = None,
+              cli_extra: list[str] | None = None) -> dict:
     """wav_root (optional): read <wav_root>/<set>/wav/<clip_id>.wav instead of the sets dir's WAV
-    (e.g. separated stems); references, notes_in and the manifest still come from sets_dir."""
+    (e.g. separated stems); references, notes_in and the manifest still come from sets_dir.
+    cli_extra (optional): extra arguments for the pipeline runs (not --notes-in), e.g. the product's
+    own separator: ['--separate', '/abs/model.onnx']."""
     node = node or ['node']
     entry = _shard_entry(plan, shard)
     audio_root = sets_dir if wav_root is None else wav_root
@@ -251,7 +254,7 @@ def run_shard(plan: dict, shard: int, sets_dir: Path, runs_dir: Path, hosted_dir
         stages = out.with_name(f'{clip_id}.stages.json')
         out.parent.mkdir(parents=True, exist_ok=True)
         log = runs_dir / set_id / f'cli-shard{shard}.log'
-        cmd = node + ['tools/transcribe.mjs', str(wav), str(out), '--instrument', 'guitar', '--dump-stages']
+        cmd = node + ['tools/transcribe.mjs', str(wav), str(out), '--instrument', 'guitar', '--dump-stages'] + list(cli_extra or [])
         res = run_cli(cmd, extension_dir, log, timeout, [out, stages])
         rows.append({'set': set_id, 'clip_id': clip_id, 'kind': 'pipeline', **res})
         print(f"shard={shard} pipeline {set_id}/{clip_id} exit={res['exit']} seconds={res['seconds']}", flush=True)
@@ -704,6 +707,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument('--product-repo', required=True)
     r.add_argument('--timeout', type=float, default=DEFAULT_CLIP_TIMEOUT)
     r.add_argument('--node', default='node', help='node executable (tests pass a fake CLI)')
+    r.add_argument('--cli-extra', default='', help='extra product CLI arguments for pipeline runs, one shell-style '
+                   'string (e.g. "--separate /abs/model.onnx" for the extension\'s own separator)')
     r.add_argument('--wav-root', help='read <wav-root>/<set>/wav/<clip_id>.wav instead of the sets dir WAVs '
                    '(separated stems); refs, notes_in and manifest still come from --sets-dir')
     d = sub.add_parser('separate-shard', help='separate a shard\'s clips (SEPARATION_OPTIONS.md 7; research only)')
@@ -753,7 +758,7 @@ def main(argv: list[str] | None = None) -> int:
         ext = product / 'extension' if (product / 'extension').is_dir() else product
         status = run_shard(read_json(Path(args.plan)), args.shard, Path(args.sets_dir), Path(args.runs),
                            Path(args.hosted), ext, [args.node], args.timeout, product,
-                           Path(args.wav_root) if args.wav_root else None)
+                           Path(args.wav_root) if args.wav_root else None, shlex.split(args.cli_extra))
         print(f"shard={args.shard} runs={len(status['runs'])} failures={len(status['failures'])} "
               f"cli_seconds={status['cli_seconds']} audio_seconds={status['audio_seconds']}")
         return 0  # failed clips are scored as invalid; the run is then marked valid: false
