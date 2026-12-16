@@ -267,7 +267,7 @@ project author on these data and is a separate work.
 - EXP-01 (decoder keeps onsets, shipped): clean 0.664, −6 dB 0.194, −12 dB 0.126.
 - S4-01 phrase solver: solver-only TAB 0.561 → 0.642. Final TAB on clean 0.564 with EXP-01. Band-mix F1 0.202 / 0.130.
 - EXP-02 `htdemucs_6s` (research only): −6 dB 0.348. With EXP-01 it reaches **0.423 (P 0.332)**, −12 dB 0.342, clean 0.671 with no harm to solo guitar.
-- `ours-v1` G3/G4/G5: *to fill in*.
+- `sep-v1-pilot` on held-out eval-v1: clean 0.667, −6 dB 0.539, −12 dB 0.448 (JS path matches within 0.001). The decision record is now `docs/decisions/001-model.md`.
 
 | Option | What | Evidence so far | Data/licence (LICENCES §8) | Verdict |
 |---|---|---|---|---|
