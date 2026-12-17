@@ -1,6 +1,6 @@
 # Decision 001: which model to train next (S4-03)
 
-Status: **draft, waiting for the owner's signature** · Drafted 16 Dec 2026 · Due 16 Jan 2027
+Status: **approved by the owner, as written, on 17 Dec 2026** · Drafted 16 Dec 2026 · Due 16 Jan 2027
 
 ## Decision
 
@@ -64,6 +64,6 @@ Until all of these pass, the switch stays off by default and labelled beta (prod
 
 ## Sign-off
 
-Decision: ☐ As written ☐ With changes: ____________ ☐ Other: ____________
+Decision: ☒ As written ☐ With changes ☐ Other
 
-Owner: ______________________ Date: ____________
+Approved by the owner on 17 Dec 2026 (Asia/Colombo). Merging this change is the owner's sign-off.
