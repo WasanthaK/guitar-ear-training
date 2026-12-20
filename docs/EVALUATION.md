@@ -427,3 +427,12 @@ All must hold, else `compare` prints `NOT COMPARABLE: <reason>` and exits 1:
 2. **CI location.** Default: fixtures and a scorer copy in the product repo, gate in `build-extension.yml`. Alternative: a GitHub-hosted job in this repo that checks out the public product repo (keeps one scorer copy, but is manual-only under the S2-01 policy, so it does not gate product PRs).
 3. **CI clips from player 04, not 05.** Default 04, so the held-out set never steers development.
 4. **Playable span.** Default `max − min fret ≤ 4` within an onset group. Before any candidate is scored, S3-04 checks the `reference` playable share on `clean`. If it is below 0.98, the owner chooses 5 and the spec is bumped. This check uses no estimate.
+
+## 11. Chord score (CHORD-01, report only)
+
+Added 20 Dec 2026 for the product's chord names (youtube-music-notes PR #34). It doesn't change sections 1–9: the sets, references, note metrics, gates and hashes stay the same.
+
+- The prepare job runs `guitar_ear/chord_eval.py refs`, which copies every `chord` annotation from each test track's JAMS file into `sets-json/chords/<track>.json`, with its metadata. Nothing is assumed about which annotation is instructed and which is performed, so each one is scored separately and reported under its own `data_source`.
+- The score job runs `guitar_ear/chord_eval.py score` on the pipeline outputs' `chords` field and writes `chords.json` next to `results.json`. It uses `mir_eval.chord` metrics (`root`, `majmin`, `thirds`, `sevenths`, `mirex`), weighted by time and pooled per set. Clip windows follow the reference (`duration`, and `excerpt_start_s` where there is one).
+- Runs from a product commit without chord names count as `no_chords`. A failure in this step only gives a warning, so it can't fail a note run.
+- Tests: `guitar_ear/test_chord_eval.py` (in eval-tests.yml).

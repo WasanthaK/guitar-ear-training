@@ -225,6 +225,9 @@ jobs:
           (cd "$d/eval-v1" && find . -name '*.json' \( -path '*/refs/*' -o -path '*/notes_in/*' -o -name manifest.json \) \
             -exec cp --parents {} "$s/" \;)
           cp -r "$d/plan" "$s/plan"
+          # CHORD-01: GuitarSet's chord annotations for the chord score (report only, gates nothing).
+          python guitar_ear/chord_eval.py refs --guitarset "$d/datasets/GuitarSet" \
+            --manifest "$d/eval-v1/manifest.json" --out "$s/chords"
           if find "$s" -type f ! -name '*.json' | grep -q .; then echo "::error::non-JSON file staged"; exit 1; fi
           echo "staged $(find "$s" -type f | wc -l) JSON files"
 
@@ -543,6 +546,18 @@ jobs:
           matcher = res['provenance']['matcher']
           assert matcher == 'mir_eval', f'scored with {matcher}, not mir_eval'
           PY
+
+      - name: Chord score (CHORD-01; report only, gates nothing)
+        env:
+          RUN_NAME: ${{ needs.prepare.outputs.date }}-${{ needs.prepare.outputs.label }}
+        run: |
+          s="$RUNNER_TEMP/sets-json"; o="$RUNNER_TEMP/eval-out"; r="$RUNNER_TEMP/results/$RUN_NAME"
+          if [ -d "$s/chords" ]; then
+            python guitar_ear/chord_eval.py score --sets "$s" --chords "$s/chords" --runs "$o/runs" --out "$r/chords.json" \
+              || echo "::warning::chord score failed; note scores are unaffected"
+          else
+            echo "no chord refs staged; skipping"
+          fi
 
       - name: Stage diagnostics (where notes are lost)
         env:
