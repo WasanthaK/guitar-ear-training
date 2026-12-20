@@ -28,7 +28,7 @@ jobs:
           EVAL_REQUIRE_MIR_EVAL: '1'   # parity test must run here, never skip
         run: |
           python -c "import mir_eval; print('mir_eval', mir_eval.__version__)"
-          python -m pytest -v guitar_ear/test_eval_scoring.py guitar_ear/test_eval_sets.py guitar_ear/test_eval_hosted.py guitar_ear/test_sep_data.py
+          python -m pytest -v guitar_ear/test_eval_scoring.py guitar_ear/test_eval_sets.py guitar_ear/test_eval_hosted.py guitar_ear/test_sep_data.py guitar_ear/test_chord_eval.py
 
   separator:
     runs-on: ubuntu-latest
