@@ -545,3 +545,25 @@ def test_separate_shard_own_separator_called_directly(tmp_path):
         wav = tmp_path / 'out' / row['set'] / 'wav' / f"{row['clip_id']}.wav"
         assert wav.read_bytes() == b'GSEP:' + (sets / row['set'] / 'wav' / wav.name).read_bytes()
         assert row['stem_layout'] == 'direct' and set(row['steps']) == {'demucs'}
+
+
+def test_run_shard_passes_cli_extra_to_pipeline_runs_only(tmp_path):
+    sets = fake_sets(tmp_path / 'sets', n_stems=2)
+    plan = eh.make_plan(sets / 'manifest.json', 'clean', '', tmp_path / 'plan', max_shards=1)
+    seen = tmp_path / 'argv.txt'
+    cli = tmp_path / 'fake_node.py'
+    cli.write_text(
+        "import sys, json, pathlib\n"
+        f"open({str(seen)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "args = [a for a in sys.argv[2:] if not a.startswith('--')]\n"
+        "out = pathlib.Path([a for a in sys.argv if a.endswith('.json') and 'notes_in' not in a][-1])\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "out.write_text(json.dumps({'notes': []}))\n"
+        "if '--dump-stages' in sys.argv: out.with_name(out.stem + '.stages.json').write_text('{}')\n", encoding='utf-8')
+    eh.run_shard(plan, 0, sets, tmp_path / 'runs', tmp_path / 'hosted', tmp_path, [sys.executable, str(cli)],
+                 60, None, None, ['--separate', '/abs/m.onnx'])
+    lines = seen.read_text().splitlines()
+    pipeline = [l for l in lines if '--dump-stages' in l]
+    solver = [l for l in lines if '--notes-in' in l]
+    assert pipeline and all(l.endswith('--separate /abs/m.onnx') for l in pipeline)
+    assert all('--separate' not in l for l in solver)
